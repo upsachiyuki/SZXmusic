@@ -1,4 +1,4 @@
-import { useRef, useState, type CSSProperties, type MouseEvent, type ReactNode } from "react";
+import { useRef, type CSSProperties, type MouseEvent, type ReactNode } from "react";
 
 export interface GlassPanelProps {
   children: ReactNode;
@@ -6,19 +6,12 @@ export interface GlassPanelProps {
   style?: CSSProperties;
   radius?: number;
   dense?: boolean;
-  /** Enables mild SVG edge refraction along the rim (L2). */
   refractRim?: boolean;
-  /** Temporarily flatten heavy filters while dragging on Windows 10/11. */
   isDragging?: boolean;
 }
 
 /**
- * Multi-layer Liquid Glass panel (Medium intensity):
- * L0: Windows Acrylic/Mica blur behind the window (handled by Rust/win-integration)
- * L1: Tinted translucent surface + subtle noise grain
- * L2: Subtle SVG displacement refraction along rim edges
- * L3: 1px top specular highlight + bottom inner shadow + pointer-tracking conic rim
- * L4: Foreground content
+ * Multi-layer Liquid Glass panel with zero-re-render rAF pointer sheen (mutates CSS vars directly).
  */
 export function GlassPanel({
   children,
@@ -30,112 +23,55 @@ export function GlassPanel({
   isDragging = false,
 }: GlassPanelProps) {
   const panelRef = useRef<HTMLDivElement | null>(null);
-  const [pointer, setPointer] = useState({ x: 50, y: 12, active: false });
+  const rafId = useRef(0);
 
   const handleMouseMove = (e: MouseEvent<HTMLDivElement>) => {
     const el = panelRef.current;
-    if (!el) return;
-    const rect = el.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) return;
-    const x = ((e.clientX - rect.left) / rect.width) * 100;
-    const y = ((e.clientY - rect.top) / rect.height) * 100;
-    setPointer({ x, y, active: true });
+    if (!el || rafId.current) return;
+    const { clientX, clientY } = e;
+    rafId.current = requestAnimationFrame(() => {
+      rafId.current = 0;
+      const r = el.getBoundingClientRect();
+      if (r.width > 0 && r.height > 0) {
+        el.style.setProperty("--mx", `${(((clientX - r.left) / r.width) * 100).toFixed(1)}%`);
+        el.style.setProperty("--my", `${(((clientY - r.top) / r.height) * 100).toFixed(1)}%`);
+        el.style.setProperty("--sheen-op", "0.65");
+      }
+    });
   };
 
   const handleMouseLeave = () => {
-    setPointer((prev) => ({ ...prev, active: false }));
+    panelRef.current?.style.setProperty("--sheen-op", "0.25");
   };
 
-  const baseBg = dense ? "var(--glass-bg-dense)" : "var(--glass-bg)";
-
+  const blur = isDragging ? "none" : "blur(16px) saturate(130%)";
   return (
     <div
       ref={panelRef}
       onMouseMove={handleMouseMove}
       onMouseLeave={handleMouseLeave}
-      className={className}
+      className={`szx-glass ${className}`}
       style={{
-        position: "relative",
         borderRadius: radius,
-        background: baseBg,
-        backdropFilter: isDragging ? "none" : "blur(18px) saturate(135%)",
-        WebkitBackdropFilter: isDragging ? "none" : "blur(18px) saturate(135%)",
-        border: "1px solid var(--glass-border)",
-        boxShadow: [
-          "inset 0 1px 0 0 var(--glass-top-edge)",
-          "inset 0 -1px 0 0 var(--glass-bottom-edge)",
-          "0 18px 46px -14px var(--glass-shadow)",
-        ].join(", "),
-        overflow: "hidden",
+        background: dense ? "var(--glass-bg-dense)" : "var(--glass-bg)",
+        backdropFilter: blur,
+        WebkitBackdropFilter: blur,
         ...style,
       }}
     >
-      {/* L1: subtle surface grain for contrast & tactile paper feel */}
-      <div
-        aria-hidden="true"
-        style={{
-          position: "absolute",
-          inset: 0,
-          pointerEvents: "none",
-          filter: "url(#szx-grain)",
-          opacity: 0.7,
-          zIndex: 0,
-        }}
-      />
-
-      {/* L2: subtle rim refraction ring */}
       {refractRim && !isDragging && (
         <div
           aria-hidden="true"
           style={{
-            position: "absolute",
-            inset: 0,
-            borderRadius: radius,
-            pointerEvents: "none",
-            border: "10px solid transparent",
-            background:
-              "linear-gradient(135deg, rgba(255,255,255,0.08), transparent 40%, var(--glass-rim) 100%) border-box",
-            WebkitMask:
-              "linear-gradient(#fff 0 0) padding-box, linear-gradient(#fff 0 0)",
-            WebkitMaskComposite: "xor",
-            maskComposite: "exclude",
-            filter: "url(#szx-refract)",
-            opacity: 0.72,
-            zIndex: 1,
+            position: "absolute", inset: 0, borderRadius: radius, pointerEvents: "none", zIndex: 1,
+            border: "1px solid var(--glass-top-edge)",
+            background: "linear-gradient(135deg, rgba(255,255,255,0.06), transparent 45%, var(--glass-rim) 100%)",
+            opacity: 0.45,
           }}
         />
       )}
-
-      {/* L3: pointer-tracking specular sheen */}
-      <div
-        aria-hidden="true"
-        style={{
-          position: "absolute",
-          inset: 0,
-          borderRadius: radius,
-          pointerEvents: "none",
-          background: `radial-gradient(420px circle at ${pointer.x}% ${pointer.y}%, var(--glass-rim), transparent 62%)`,
-          opacity: pointer.active ? 0.65 : 0.25,
-          transition: "opacity 220ms ease",
-          zIndex: 1,
-        }}
-      />
-
-      {/* L4: Foreground content */}
-      <div
-        style={{
-          position: "relative",
-          zIndex: 2,
-          width: "100%",
-          height: "100%",
-          minWidth: 0,
-          minHeight: 0,
-          display: "flex",
-          flexDirection: "column",
-        }}
-      >
-        {children}
-      </div>
+      <div aria-hidden="true" className="szx-glass-sheen" style={{ borderRadius: radius }} />
+      <div className="szx-glass-body">{children}</div>
     </div>
   );
 }

@@ -1,11 +1,14 @@
-use std::collections::BTreeMap;
+use std::borrow::Cow;
+use std::collections::{BTreeMap, HashSet};
+use std::io::Read;
+use std::sync::RwLock;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use md5::{Digest, Md5};
-use qrcode::render::svg;
-use qrcode::QrCode;
-use reqwest::header::{HeaderMap, HeaderValue, ORIGIN, REFERER, SET_COOKIE, USER_AGENT};
+use qrcode::{render::svg, QrCode};
+use reqwest::header::{HeaderMap, HeaderValue, COOKIE, ORIGIN, REFERER, SET_COOKIE, USER_AGENT};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use thiserror::Error;
 
 const DESKTOP_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
@@ -30,696 +33,268 @@ pub enum BiliError {
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct BiliCredentials {
-    pub sessdata: String,
-    pub bili_jct: String,
-    pub dede_user_id: String,
-    pub refresh_token: String,
-    pub buvid3: Option<String>,
-    pub buvid4: Option<String>,
+    pub sessdata: String, pub bili_jct: String, pub dede_user_id: String,
+    pub refresh_token: String, pub buvid3: Option<String>, pub buvid4: Option<String>,
 }
-
 impl BiliCredentials {
-    pub fn is_logged_in(&self) -> bool {
-        !self.sessdata.trim().is_empty() && !self.dede_user_id.trim().is_empty()
-    }
+    pub fn is_logged_in(&self) -> bool { !self.sessdata.trim().is_empty() && !self.dede_user_id.trim().is_empty() }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct QrLoginStart {
-    pub qrcode_key: String,
-    pub url: String,
-    pub svg: String,
-}
+pub struct QrLoginStart { pub qrcode_key: String, pub url: String, pub svg: String }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct QrPollStatus {
-    pub status: String, // "waiting" | "scanned" | "expired" | "confirmed" | "error"
-    pub code: i64,
-    pub message: String,
-    #[serde(skip_serializing)]
-    pub credentials: Option<BiliCredentials>,
+    pub status: String, pub code: i64, pub message: String,
+    #[serde(skip_serializing)] pub credentials: Option<BiliCredentials>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct BiliUserInfo {
-    pub is_login: bool,
-    pub mid: u64,
-    pub uname: String,
-    pub face: String,
-    pub vip_type: u8,
-    pub vip_label: String,
-}
+pub struct BiliUserInfo { pub is_login: bool, pub mid: u64, pub uname: String, pub face: String, pub vip_type: u8, pub vip_label: String }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct FavFolder {
-    pub media_id: u64,
-    pub title: String,
-    pub cover: String,
-    pub media_count: u32,
-    pub is_collected: bool,
-    pub is_season: bool,
-    pub mid: u64,
-}
+pub struct FavFolder { pub media_id: u64, pub title: String, pub cover: String, pub media_count: u32, pub is_collected: bool, pub is_season: bool, pub mid: u64 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct FavResourceId {
-    pub aid: u64,
-    pub bvid: String,
-    pub rtype: i64,
-}
+pub struct FavResourceId { pub aid: u64, pub bvid: String, pub rtype: i64 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FavMediaItem {
-    pub aid: u64,
-    pub bvid: String,
-    pub title: String,
-    pub cover: String,
-    pub duration: u64,
-    pub owner_mid: u64,
-    pub owner_name: String,
-    pub fav_time: u64,
-    pub attr: i64,
-    pub page_count: u32,
-    pub intro: String,
+    pub aid: u64, pub bvid: String, pub title: String, pub cover: String, pub duration: u64,
+    pub owner_mid: u64, pub owner_name: String, pub fav_time: u64, pub attr: i64, pub page_count: u32, pub intro: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct FavListPage {
-    pub folder: FavFolder,
-    pub medias: Vec<FavMediaItem>,
-    pub has_more: bool,
-}
+pub struct FavListPage { pub folder: FavFolder, pub medias: Vec<FavMediaItem>, pub has_more: bool }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct VideoPage {
-    pub cid: u64,
-    pub page: u32,
-    pub part: String,
-    pub duration: u64,
-    #[serde(default)]
-    pub first_frame: Option<String>,
-}
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct VideoPage { pub cid: u64, pub page: u32, pub part: String, pub duration: u64, pub first_frame: Option<String> }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VideoDetail {
-    pub bvid: String,
-    pub aid: u64,
-    pub cid: u64,
-    pub title: String,
-    pub owner_name: String,
-    pub owner_mid: u64,
-    pub pic: String,
-    pub duration_sec: u64,
-    pub tname: String,
-    pub desc: String,
-    pub pages: Vec<VideoPage>,
+    pub bvid: String, pub aid: u64, pub cid: u64, pub title: String, pub owner_name: String,
+    pub owner_mid: u64, pub pic: String, pub duration_sec: u64, pub tname: String, pub desc: String, pub pages: Vec<VideoPage>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AudioStreamCandidate {
-    pub id: u32,
-    pub quality_label: String,
-    pub codec: String,
-    pub mime_type: String,
-    pub bandwidth: u64,
-    pub base_url: String,
-    pub backup_urls: Vec<String>,
+    pub id: u32, pub quality_label: String, pub codec: String, pub mime_type: String,
+    pub bandwidth: u64, pub base_url: String, pub backup_urls: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SearchVideoItem {
-    pub bvid: String,
-    pub aid: u64,
-    pub title: String,
-    pub author: String,
-    pub mid: u64,
-    pub pic: String,
-    pub duration_sec: u64,
-    pub play: u64,
-    pub tag: String,
+    pub bvid: String, pub aid: u64, pub title: String, pub author: String,
+    pub mid: u64, pub pic: String, pub duration_sec: u64, pub play: u64, pub tag: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RelatedVideoItem {
-    pub bvid: String,
-    pub aid: u64,
-    pub cid: u64,
-    pub title: String,
-    pub owner_name: String,
-    pub owner_mid: u64,
-    pub pic: String,
-    pub duration_sec: u64,
-    pub tname: String,
+    pub bvid: String, pub aid: u64, pub cid: u64, pub title: String, pub owner_name: String,
+    pub owner_mid: u64, pub pic: String, pub duration_sec: u64, pub tname: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct LyricLineItem {
-    pub time_sec: f64,
-    pub end_sec: f64,
-    pub text: String,
-    pub sub_text: Option<String>,
-    pub kind: String,
-}
+pub struct LyricLineItem { pub time_sec: f64, pub end_sec: f64, pub text: String, pub sub_text: Option<String>, pub kind: String }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TrackLyricsBundle {
-    pub bvid: String,
-    pub cid: u64,
-    pub title: String,
-    pub owner_name: String,
-    pub duration_sec: u64,
-    pub source_label: String,
-    pub description: String,
-    pub pages: Vec<VideoPage>,
-    pub lines: Vec<LyricLineItem>,
-    pub danmaku: Vec<LyricLineItem>,
+    pub bvid: String, pub cid: u64, pub title: String, pub owner_name: String, pub duration_sec: u64,
+    pub source_label: String, pub description: String, pub pages: Vec<VideoPage>,
+    pub lines: Vec<LyricLineItem>, pub danmaku: Vec<LyricLineItem>,
 }
 
 #[derive(Debug, Clone)]
-pub struct WbiKeys {
-    pub img_key: String,
-    pub sub_key: String,
-}
+pub struct WbiKeys { pub img_key: String, pub sub_key: String }
 
 impl WbiKeys {
     pub fn mixin_key(&self) -> String {
-        let combined = format!("{}{}", self.img_key, self.sub_key);
-        let bytes = combined.as_bytes();
-        MIXIN_KEY_ENC_TAB
-            .iter()
-            .filter_map(|&idx| bytes.get(idx).map(|&b| b as char))
-            .take(32)
-            .collect()
+        let (a, b) = (self.img_key.as_bytes(), self.sub_key.as_bytes());
+        let mut out = String::with_capacity(32);
+        for &idx in &MIXIN_KEY_ENC_TAB {
+            let byte = if idx < a.len() { a.get(idx) } else { b.get(idx - a.len()) };
+            if let Some(&ch) = byte {
+                out.push(ch as char);
+                if out.len() == 32 { break; }
+            }
+        }
+        out
     }
 }
 
-#[derive(Debug, Deserialize)]
-struct BiliResponse<T> {
-    code: i64,
-    #[serde(default)]
-    message: String,
-    data: Option<T>,
+// Compact JSON extraction helpers (replaces 36 private wire DTO structs & serde monomorphizations)
+fn js(v: &Value, k: &str) -> String { v.get(k).and_then(Value::as_str).unwrap_or("").to_string() }
+fn js_opt<'a>(v: &'a Value, k1: &str, k2: &str) -> Option<&'a str> {
+    v.get(k1).or_else(|| v.get(k2)).and_then(Value::as_str).filter(|s| !s.is_empty())
+}
+fn ju(v: &Value, k: &str) -> u64 { v.get(k).and_then(Value::as_u64).unwrap_or(0) }
+fn ji(v: &Value, k: &str) -> i64 { v.get(k).and_then(Value::as_i64).unwrap_or(0) }
+fn jf(v: &Value, k: &str) -> f64 { v.get(k).and_then(Value::as_f64).unwrap_or(0.0) }
+fn jarr<'a>(v: &'a Value, k: &str) -> &'a [Value] { v.get(k).and_then(Value::as_array).map_or(&[], Vec::as_slice) }
+
+fn format_cookie_header(c: &BiliCredentials) -> Option<String> {
+    let mut out = String::new();
+    for (k, v) in [
+        ("buvid3", c.buvid3.as_deref().unwrap_or("")), ("buvid4", c.buvid4.as_deref().unwrap_or("")),
+        ("SESSDATA", c.sessdata.as_str()), ("bili_jct", c.bili_jct.as_str()), ("DedeUserID", c.dede_user_id.as_str()),
+    ] {
+        if !v.is_empty() {
+            if !out.is_empty() { out.push_str("; "); }
+            out.push_str(k); out.push('='); out.push_str(v);
+        }
+    }
+    (!out.is_empty()).then_some(out)
 }
 
-#[derive(Debug, Deserialize)]
-struct QrGenData {
-    url: String,
-    qrcode_key: String,
-}
-
-#[derive(Debug, Deserialize)]
-struct QrPollData {
-    #[serde(default)]
-    url: String,
-    #[serde(default)]
-    refresh_token: String,
-    #[serde(default)]
-    code: i64,
-    #[serde(default)]
-    message: String,
-}
-
-#[derive(Debug, Deserialize)]
-struct NavData {
-    #[serde(rename = "isLogin", default)]
-    is_login: bool,
-    #[serde(default)]
-    mid: u64,
-    #[serde(default)]
-    uname: String,
-    #[serde(default)]
-    face: String,
-    #[serde(rename = "vipType", default)]
-    vip_type: u8,
-    #[serde(default)]
-    vip_label: Option<VipLabel>,
-    wbi_img: Option<NavWbiImg>,
-}
-
-#[derive(Debug, Deserialize)]
-struct VipLabel {
-    #[serde(default)]
-    text: String,
-}
-
-#[derive(Debug, Deserialize)]
-struct NavWbiImg {
-    img_url: String,
-    sub_url: String,
-}
-
-#[derive(Debug, Deserialize)]
-struct SpiData {
-    b_3: String,
-    b_4: String,
-}
-
-#[derive(Debug, Deserialize)]
-struct FavListAllData {
-    #[serde(default)]
-    list: Option<Vec<RawFavFolder>>,
-}
-
-#[derive(Debug, Deserialize)]
-struct RawFavFolder {
-    id: u64,
-    #[serde(default)]
-    mid: u64,
-    #[serde(default)]
-    title: String,
-    #[serde(default)]
-    cover: String,
-    #[serde(default)]
-    media_count: u32,
-    #[serde(rename = "type", default)]
-    folder_type: i32,
-}
-
-#[derive(Debug, Deserialize)]
-struct RawFavId {
-    id: u64,
-    #[serde(rename = "type", default)]
-    rtype: i64,
-    #[serde(default)]
-    bvid: Option<String>,
-    #[serde(default)]
-    bv_id: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
-struct RawFavResourceData {
-    info: Option<RawFavFolder>,
-    #[serde(default)]
-    medias: Option<Vec<RawFavMedia>>,
-    #[serde(default)]
-    has_more: bool,
-}
-
-#[derive(Debug, Deserialize)]
-struct RawFavMedia {
-    id: u64,
-    #[serde(default)]
-    title: String,
-    #[serde(default)]
-    cover: String,
-    #[serde(default)]
-    intro: String,
-    #[serde(default)]
-    page: u32,
-    #[serde(default)]
-    duration: u64,
-    #[serde(default)]
-    attr: i64,
-    #[serde(default)]
-    bvid: Option<String>,
-    #[serde(default)]
-    bv_id: Option<String>,
-    #[serde(default)]
-    fav_time: u64,
-    #[serde(default)]
-    upper: Option<ViewOwner>,
-}
-
-#[derive(Debug, Deserialize)]
-struct SeasonArchivesData {
-    meta: Option<SeasonMeta>,
-    #[serde(default)]
-    archives: Option<Vec<SeasonArchive>>,
-    page: Option<SeasonPageInfo>,
-}
-
-#[derive(Debug, Deserialize)]
-struct SeasonMeta {
-    #[serde(default)]
-    season_id: u64,
-    #[serde(default)]
-    name: String,
-    #[serde(default)]
-    cover: String,
-    #[serde(default)]
-    total: u32,
-    #[serde(default)]
-    mid: u64,
-}
-
-#[derive(Debug, Deserialize)]
-struct SeasonArchive {
-    aid: u64,
-    #[serde(default)]
-    bvid: String,
-    #[serde(default)]
-    title: String,
-    #[serde(default)]
-    pic: String,
-    #[serde(default)]
-    duration: u64,
-    #[serde(default)]
-    pubdate: u64,
-}
-
-#[derive(Debug, Deserialize)]
-struct SeasonPageInfo {
-    #[serde(default)]
-    page_num: u32,
-    #[serde(default)]
-    page_size: u32,
-    #[serde(default)]
-    total: u32,
-}
-
-#[derive(Debug, Deserialize)]
-struct ViewData {
-    bvid: String,
-    aid: u64,
-    cid: u64,
-    title: String,
-    pic: String,
-    duration: u64,
-    #[serde(default)]
-    tname: String,
-    #[serde(default)]
-    desc: String,
-    owner: ViewOwner,
-    #[serde(default)]
-    pages: Option<Vec<RawVideoPage>>,
-}
-
-#[derive(Debug, Deserialize)]
-struct RawVideoPage {
-    cid: u64,
-    page: u32,
-    #[serde(default)]
-    part: String,
-    #[serde(default)]
-    duration: u64,
-    #[serde(default)]
-    first_frame: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
-struct ViewOwner {
-    #[serde(default)]
-    mid: u64,
-    #[serde(default)]
-    name: String,
-}
-
-#[derive(Debug, Deserialize)]
-struct SearchResultData {
-    #[serde(default)]
-    result: Option<Vec<RawSearchVideo>>,
-}
-
-#[derive(Debug, Deserialize)]
-struct RawSearchVideo {
-    #[serde(default)]
-    bvid: String,
-    #[serde(default)]
-    aid: u64,
-    #[serde(default)]
-    title: String,
-    #[serde(default)]
-    author: String,
-    #[serde(default)]
-    mid: u64,
-    #[serde(default)]
-    pic: String,
-    #[serde(default)]
-    duration: String,
-    #[serde(default)]
-    play: serde_json::Value,
-    #[serde(default)]
-    tag: String,
-}
-
-#[derive(Debug, Deserialize)]
-struct RelatedItemRaw {
-    #[serde(default)]
-    bvid: String,
-    #[serde(default)]
-    aid: u64,
-    #[serde(default)]
-    cid: u64,
-    #[serde(default)]
-    title: String,
-    #[serde(default)]
-    pic: String,
-    #[serde(default)]
-    duration: u64,
-    #[serde(default)]
-    tname: String,
-    #[serde(default)]
-    owner: Option<ViewOwner>,
-}
-
-#[derive(Debug, Deserialize)]
-struct PlayUrlData {
-    dash: Option<DashData>,
-}
-
-#[derive(Debug, Deserialize)]
-struct DashData {
-    #[serde(default)]
-    audio: Vec<DashStream>,
-    flac: Option<DashFlac>,
-}
-
-#[derive(Debug, Deserialize)]
-struct DashFlac {
-    audio: Option<DashStream>,
-}
-
-#[derive(Debug, Deserialize)]
-struct DashStream {
-    id: u32,
-    #[serde(rename = "baseUrl", default)]
-    base_url_camel: Option<String>,
-    #[serde(rename = "base_url", default)]
-    base_url_snake: Option<String>,
-    #[serde(rename = "backupUrl", default)]
-    backup_url_camel: Option<Vec<String>>,
-    #[serde(rename = "backup_url", default)]
-    backup_url_snake: Option<Vec<String>>,
-    bandwidth: u64,
-    #[serde(rename = "mimeType", default)]
-    mime_type_camel: Option<String>,
-    #[serde(rename = "mime_type", default)]
-    mime_type_snake: Option<String>,
-    #[serde(default)]
-    codecs: String,
-}
+fn enc_q(s: &str) -> String { url::form_urlencoded::byte_serialize(s.as_bytes()).collect() }
 
 pub struct BiliClient {
     http: reqwest::Client,
-    creds: BiliCredentials,
-    cached_wbi: Option<(WbiKeys, Instant)>,
-    last_api_at: Option<Instant>,
+    creds: RwLock<BiliCredentials>,
+    cached_cookie: RwLock<Option<(String, HeaderValue)>>,
+    cached_wbi: RwLock<Option<(WbiKeys, String, Instant)>>,
+    last_api_at: tokio::sync::Mutex<Option<Instant>>,
 }
 
 impl BiliClient {
     pub fn new() -> Result<Self, BiliError> {
-        let mut headers = HeaderMap::new();
-        headers.insert(USER_AGENT, HeaderValue::from_static(DESKTOP_UA));
-        headers.insert(REFERER, HeaderValue::from_static("https://www.bilibili.com/"));
-        headers.insert(ORIGIN, HeaderValue::from_static("https://www.bilibili.com"));
-
-        let http = reqwest::Client::builder()
-            .default_headers(headers)
-            .cookie_store(false)
-            .timeout(Duration::from_secs(20))
-            .build()?;
-
-        Ok(Self {
-            http,
-            creds: BiliCredentials::default(),
-            cached_wbi: None,
-            last_api_at: None,
-        })
+        let mut h = HeaderMap::new();
+        h.insert(USER_AGENT, HeaderValue::from_static(DESKTOP_UA));
+        h.insert(REFERER, HeaderValue::from_static("https://www.bilibili.com/"));
+        h.insert(ORIGIN, HeaderValue::from_static("https://www.bilibili.com"));
+        let http = reqwest::Client::builder().default_headers(h).connect_timeout(Duration::from_secs(5)).timeout(Duration::from_secs(20)).build()?;
+        Ok(Self { http, creds: RwLock::new(BiliCredentials::default()), cached_cookie: RwLock::new(None), cached_wbi: RwLock::new(None), last_api_at: tokio::sync::Mutex::new(None) })
     }
 
-    pub fn http(&self) -> &reqwest::Client {
-        &self.http
+    pub fn http(&self) -> &reqwest::Client { &self.http }
+
+    fn refresh_cookie(&self, c: &BiliCredentials) {
+        let built = format_cookie_header(c).and_then(|s| HeaderValue::from_str(&s).ok().map(|hv| (s, hv)));
+        if let Ok(mut g) = self.cached_cookie.write() { *g = built; }
     }
 
-    pub fn set_credentials(&mut self, creds: BiliCredentials) {
-        self.creds = creds;
-        self.cached_wbi = None;
+    pub fn set_credentials(&self, creds: BiliCredentials) {
+        self.refresh_cookie(&creds);
+        if let Ok(mut g) = self.creds.write() { *g = creds; }
+        if let Ok(mut w) = self.cached_wbi.write() { *w = None; }
     }
 
-    pub fn clear_credentials(&mut self) {
-        let b3 = self.creds.buvid3.take();
-        let b4 = self.creds.buvid4.take();
-        self.creds = BiliCredentials {
-            buvid3: b3,
-            buvid4: b4,
-            ..Default::default()
+    pub fn clear_credentials(&self) {
+        let next = {
+            let mut g = self.creds.write().unwrap_or_else(|e| e.into_inner());
+            let next = BiliCredentials { buvid3: g.buvid3.take(), buvid4: g.buvid4.take(), ..Default::default() };
+            *g = next.clone();
+            next
         };
-        self.cached_wbi = None;
+        self.refresh_cookie(&next);
+        if let Ok(mut w) = self.cached_wbi.write() { *w = None; }
     }
 
-    pub fn credentials(&self) -> &BiliCredentials {
-        &self.creds
-    }
+    pub fn credentials(&self) -> BiliCredentials { self.creds.read().map(|g| g.clone()).unwrap_or_default() }
+    pub fn cookie_header(&self) -> Option<String> { self.cached_cookie.read().ok().and_then(|g| g.as_ref().map(|(s, _)| s.clone())) }
+    fn cookie_hv(&self) -> Option<HeaderValue> { self.cached_cookie.read().ok().and_then(|g| g.as_ref().map(|(_, h)| h.clone())) }
 
-    /// Initializes anonymous device fingerprint cookies (`buvid3`/`buvid4`) to reduce -352 / 412 risk.
-    pub async fn init_fingerprint(&mut self) -> Result<(), BiliError> {
-        if self.creds.buvid3.is_some() {
-            return Ok(());
-        }
-        let resp: BiliResponse<SpiData> = self
-            .http
-            .get("https://api.bilibili.com/x/frontend/finger/spi")
-            .send()
-            .await?
-            .json()
-            .await?;
-        if resp.code == 0 {
-            if let Some(d) = resp.data {
-                self.creds.buvid3 = Some(d.b_3);
-                self.creds.buvid4 = Some(d.b_4);
+    pub async fn init_fingerprint(&self) -> Result<(), BiliError> {
+        if self.creds.read().is_ok_and(|c| c.buvid3.is_some()) { return Ok(()); }
+        let v: Value = self.http.get("https://api.bilibili.com/x/frontend/finger/spi").send().await?.json().await?;
+        if ji(&v, "code") == 0 {
+            if let Some(d) = v.get("data") {
+                let updated = {
+                    let mut g = self.creds.write().unwrap_or_else(|e| e.into_inner());
+                    g.buvid3 = Some(js(d, "b_3"));
+                    g.buvid4 = Some(js(d, "b_4"));
+                    g.clone()
+                };
+                self.refresh_cookie(&updated);
             }
         }
         Ok(())
     }
 
-    pub fn cookie_header(&self) -> Option<String> {
-        let mut pairs = Vec::new();
-        if let Some(b3) = &self.creds.buvid3 {
-            if !b3.is_empty() {
-                pairs.push(format!("buvid3={b3}"));
+    async fn send_with_backoff(&self, url: &str) -> Result<reqwest::Response, BiliError> {
+        {
+            let mut last = self.last_api_at.lock().await;
+            if let Some(prev) = *last {
+                let elapsed = prev.elapsed();
+                if elapsed < Duration::from_millis(120) { tokio::time::sleep(Duration::from_millis(120) - elapsed).await; }
             }
+            *last = Some(Instant::now());
         }
-        if let Some(b4) = &self.creds.buvid4 {
-            if !b4.is_empty() {
-                pairs.push(format!("buvid4={b4}"));
+        let cookie = self.cookie_hv();
+        for attempt in 0..2 {
+            let mut req = self.http.get(url);
+            if let Some(c) = &cookie { req = req.header(COOKIE, c); }
+            let resp = req.send().await?;
+            if attempt == 0 && matches!(resp.status().as_u16(), 412 | 429) {
+                tokio::time::sleep(Duration::from_millis(850)).await;
+                continue;
             }
+            return Ok(resp);
         }
-        if !self.creds.sessdata.is_empty() {
-            pairs.push(format!("SESSDATA={}", self.creds.sessdata));
-        }
-        if !self.creds.bili_jct.is_empty() {
-            pairs.push(format!("bili_jct={}", self.creds.bili_jct));
-        }
-        if !self.creds.dede_user_id.is_empty() {
-            pairs.push(format!("DedeUserID={}", self.creds.dede_user_id));
-        }
-        if pairs.is_empty() {
-            None
-        } else {
-            Some(pairs.join("; "))
-        }
+        unreachable!()
     }
 
-    async fn polite_pace(&mut self) {
-        if let Some(prev) = self.last_api_at {
-            let elapsed = prev.elapsed();
-            if elapsed < Duration::from_millis(120) {
-                tokio::time::sleep(Duration::from_millis(120) - elapsed).await;
-            }
-        }
-        self.last_api_at = Some(Instant::now());
+    async fn get_data(&self, url: &str, field: &'static str) -> Result<Value, BiliError> {
+        let v: Value = self.send_with_backoff(url).await?.json().await?;
+        let code = ji(&v, "code");
+        if code == -101 { return Err(BiliError::Unauthorized); }
+        if code != 0 { return Err(BiliError::Api { code, message: js(&v, "message") }); }
+        v.get("data").filter(|d| !d.is_null()).cloned().ok_or(BiliError::MissingField(field))
     }
 
-    async fn send_with_backoff(&mut self, url: &str) -> Result<reqwest::Response, BiliError> {
-        self.polite_pace().await;
-        let cookie = self.cookie_header();
-        let mut req = self.http.get(url);
-        if let Some(c) = &cookie {
-            req = req.header("Cookie", c);
-        }
-        let resp = req.send().await?;
-        if resp.status().as_u16() == 412 || resp.status().as_u16() == 429 {
-            tokio::time::sleep(Duration::from_millis(850)).await;
-            let mut retry_req = self.http.get(url);
-            if let Some(c) = &cookie {
-                retry_req = retry_req.header("Cookie", c);
-            }
-            return Ok(retry_req.send().await?);
-        }
-        Ok(resp)
-    }
-
-    /// Starts Passport QR Code Login and renders crisp inline SVG locally.
-    pub async fn qr_generate(&mut self) -> Result<QrLoginStart, BiliError> {
+    async fn get_wbi_data(&self, endpoint: &str, params: &[(&str, String)], field: &'static str) -> Result<Value, BiliError> {
         let _ = self.init_fingerprint().await;
-        let resp: BiliResponse<QrGenData> = self
-            .send_with_backoff("https://passport.bilibili.com/x/passport-login/web/qrcode/generate")
-            .await?
-            .json()
-            .await?;
-        if resp.code != 0 {
-            return Err(BiliError::Api {
-                code: resp.code,
-                message: resp.message,
-            });
+        for attempt in 0..2 {
+            let (_, mixin) = self.fetch_wbi_keys_and_mixin().await?;
+            let mut pairs: Vec<(&str, &str)> = params.iter().map(|(k, v)| (*k, v.as_str())).collect();
+            pairs.sort_unstable_by_key(|(k, _)| *k);
+            let url = format!("{endpoint}?{}", sign_wbi_sorted(&pairs, &mixin, &now_unix_secs_str()));
+            let v: Value = self.send_with_backoff(&url).await?.json().await?;
+            let code = ji(&v, "code");
+            if attempt == 0 && matches!(code, -352 | -412) {
+                if let Ok(mut w) = self.cached_wbi.write() { *w = None; }
+                continue;
+            }
+            if code != 0 { return Err(BiliError::Api { code, message: js(&v, "message") }); }
+            return v.get("data").filter(|d| !d.is_null()).cloned().ok_or(BiliError::MissingField(field));
         }
-        let data = resp.data.ok_or(BiliError::MissingField("qr.data"))?;
-        let qr = QrCode::new(data.url.as_bytes()).map_err(|_| BiliError::MissingField("qr.svg"))?;
-        let svg_str = qr
-            .render()
-            .min_dimensions(200, 200)
-            .dark_color(svg::Color("#141413"))
-            .light_color(svg::Color("#faf9f5"))
-            .build();
-
-        Ok(QrLoginStart {
-            qrcode_key: data.qrcode_key,
-            url: data.url,
-            svg: svg_str,
-        })
+        unreachable!()
     }
 
-    /// Polls Passport QR Code status; when confirmed (code == 0), captures cookies & applies to client.
-    pub async fn qr_poll(&mut self, qrcode_key: &str) -> Result<QrPollStatus, BiliError> {
-        let url = format!(
-            "https://passport.bilibili.com/x/passport-login/web/qrcode/poll?qrcode_key={}",
-            url::form_urlencoded::byte_serialize(qrcode_key.as_bytes()).collect::<String>()
-        );
+    pub async fn qr_generate(&self) -> Result<QrLoginStart, BiliError> {
+        let _ = self.init_fingerprint().await;
+        let d = self.get_data("https://passport.bilibili.com/x/passport-login/web/qrcode/generate", "qr.data").await?;
+        let (url, qrcode_key) = (js(&d, "url"), js(&d, "qrcode_key"));
+        let qr = QrCode::new(url.as_bytes()).map_err(|_| BiliError::MissingField("qr.svg"))?;
+        let svg_str = qr.render().min_dimensions(200, 200).dark_color(svg::Color("#141413")).light_color(svg::Color("#faf9f5")).build();
+        Ok(QrLoginStart { qrcode_key, url, svg: svg_str })
+    }
+
+    pub async fn qr_poll(&self, qrcode_key: &str) -> Result<QrPollStatus, BiliError> {
+        let url = format!("https://passport.bilibili.com/x/passport-login/web/qrcode/poll?qrcode_key={}", enc_q(qrcode_key));
         let resp = self.send_with_backoff(&url).await?;
-
-        let mut sessdata = String::new();
-        let mut bili_jct = String::new();
-        let mut dede_user_id = String::new();
-
+        let (mut sessdata, mut bili_jct, mut dede_user_id) = (String::new(), String::new(), String::new());
         for val in resp.headers().get_all(SET_COOKIE) {
-            if let Ok(s) = val.to_str() {
-                if let Some(kv) = s.split(';').next() {
-                    if let Some((k, v)) = kv.split_once('=') {
-                        match k.trim() {
-                            "SESSDATA" => sessdata = v.trim().to_string(),
-                            "bili_jct" => bili_jct = v.trim().to_string(),
-                            "DedeUserID" => dede_user_id = v.trim().to_string(),
-                            _ => {}
-                        }
-                    }
-                }
+            if let Some((k, v)) = val.to_str().ok().and_then(|s| s.split(';').next()?.split_once('=')) {
+                let v = v.trim();
+                if v.is_empty() { continue; }
+                match k.trim() { "SESSDATA" => sessdata = v.into(), "bili_jct" => bili_jct = v.into(), "DedeUserID" => dede_user_id = v.into(), _ => {} }
             }
         }
+        let body: Value = resp.json().await?;
+        let top_code = ji(&body, "code");
+        if top_code != 0 { return Err(BiliError::Api { code: top_code, message: js(&body, "message") }); }
+        let d = body.get("data").filter(|x| !x.is_null()).ok_or(BiliError::MissingField("qr.poll.data"))?;
+        let code = ji(d, "code");
+        let status = match code { 0 => "confirmed", 86101 => "waiting", 86090 => "scanned", 86038 => "expired", _ => "error" }.to_string();
 
-        let body: BiliResponse<QrPollData> = resp.json().await?;
-        if body.code != 0 {
-            return Err(BiliError::Api {
-                code: body.code,
-                message: body.message,
-            });
-        }
-        let d = body.data.ok_or(BiliError::MissingField("qr.poll.data"))?;
-
-        let status = match d.code {
-            0 => "confirmed",
-            86101 => "waiting",
-            86090 => "scanned",
-            86038 => "expired",
-            _ => "error",
-        }
-        .to_string();
-
-        if d.code == 0 {
-            // Fallback cookie extraction from crossDomain callback URL params if Set-Cookie omitted any
-            if let Ok(parsed_url) = url::Url::parse(&d.url) {
-                for (k, v) in parsed_url.query_pairs() {
+        let credentials = if code == 0 {
+            if let Ok(parsed) = url::Url::parse(&js(d, "url")) {
+                for (k, v) in parsed.query_pairs() {
+                    if v.is_empty() { continue; }
                     match k.as_ref() {
                         "SESSDATA" if sessdata.is_empty() => sessdata = v.into_owned(),
                         "bili_jct" if bili_jct.is_empty() => bili_jct = v.into_owned(),
@@ -728,1824 +303,939 @@ impl BiliClient {
                     }
                 }
             }
-            let creds = BiliCredentials {
-                sessdata,
-                bili_jct,
-                dede_user_id,
-                refresh_token: d.refresh_token,
-                buvid3: self.creds.buvid3.clone(),
-                buvid4: self.creds.buvid4.clone(),
-            };
+            let prev = self.credentials();
+            let creds = BiliCredentials { sessdata, bili_jct, dede_user_id, refresh_token: js(d, "refresh_token"), buvid3: prev.buvid3, buvid4: prev.buvid4 };
             self.set_credentials(creds.clone());
-            return Ok(QrPollStatus {
-                status,
-                code: d.code,
-                message: d.message,
-                credentials: Some(creds),
-            });
-        }
-
-        Ok(QrPollStatus {
-            status,
-            code: d.code,
-            message: d.message,
-            credentials: None,
-        })
+            Some(creds)
+        } else { None };
+        Ok(QrPollStatus { status, code, message: js(d, "message"), credentials })
     }
 
-    pub async fn get_nav_user(&mut self) -> Result<BiliUserInfo, BiliError> {
+    async fn fetch_nav_raw(&self) -> Result<(i64, Value), BiliError> {
         let _ = self.init_fingerprint().await;
-        let resp: BiliResponse<NavData> = self
-            .send_with_backoff("https://api.bilibili.com/x/web-interface/nav")
-            .await?
-            .json()
-            .await?;
-
-        let data = resp.data.ok_or(BiliError::MissingField("nav.data"))?;
-        if let Some(wbi) = &data.wbi_img {
-            let keys = WbiKeys {
-                img_key: extract_key_from_url(&wbi.img_url),
-                sub_key: extract_key_from_url(&wbi.sub_url),
-            };
-            self.cached_wbi = Some((keys, Instant::now()));
+        let v: Value = self.send_with_backoff("https://api.bilibili.com/x/web-interface/nav").await?.json().await?;
+        let data = v.get("data").filter(|d| !d.is_null()).cloned().ok_or(BiliError::MissingField("nav.data"))?;
+        if let Some(wbi) = data.get("wbi_img") {
+            let keys = WbiKeys { img_key: extract_key_from_url(&js(wbi, "img_url")), sub_key: extract_key_from_url(&js(wbi, "sub_url")) };
+            let mixin = keys.mixin_key();
+            if let Ok(mut g) = self.cached_wbi.write() { *g = Some((keys, mixin, Instant::now())); }
         }
+        Ok((ji(&v, "code"), data))
+    }
 
+    pub async fn get_nav_user(&self) -> Result<BiliUserInfo, BiliError> {
+        let (code, d) = self.fetch_nav_raw().await?;
+        let vip_type = ju(&d, "vipType") as u8;
+        let vip_label = d.pointer("/vip_label/text").and_then(Value::as_str).filter(|t| !t.is_empty()).map(str::to_string)
+            .unwrap_or_else(|| match vip_type { 2.. => "年度大会员", 1 => "大会员", 0 => "正式会员" }.into());
         Ok(BiliUserInfo {
-            is_login: data.is_login && resp.code == 0,
-            mid: data.mid,
-            uname: data.uname,
-            face: normalize_bili_image_url(&data.face),
-            vip_type: data.vip_type,
-            vip_label: data
-                .vip_label
-                .map(|l| l.text)
-                .filter(|t| !t.is_empty())
-                .unwrap_or_else(|| {
-                    if data.vip_type >= 2 {
-                        "年度大会员".into()
-                    } else if data.vip_type == 1 {
-                        "大会员".into()
-                    } else {
-                        "正式会员".into()
-                    }
-                }),
+            is_login: d.get("isLogin").and_then(Value::as_bool).unwrap_or(false) && code == 0,
+            mid: ju(&d, "mid"), uname: js(&d, "uname"), face: normalize_bili_image_url(&js(&d, "face")), vip_type, vip_label,
         })
     }
 
-    pub async fn fetch_wbi_keys(&mut self) -> Result<WbiKeys, BiliError> {
-        if let Some((keys, ts)) = &self.cached_wbi {
-            if ts.elapsed() < Duration::from_secs(6 * 3600) {
-                return Ok(keys.clone());
+    async fn fetch_wbi_keys_and_mixin(&self) -> Result<(WbiKeys, String), BiliError> {
+        if let Ok(g) = self.cached_wbi.read() {
+            if let Some((keys, mixin, ts)) = g.as_ref() {
+                if ts.elapsed() < Duration::from_secs(6 * 3600) { return Ok((keys.clone(), mixin.clone())); }
             }
         }
-        let _ = self.init_fingerprint().await;
-        let resp: BiliResponse<NavData> = self
-            .send_with_backoff("https://api.bilibili.com/x/web-interface/nav")
-            .await?
-            .json()
-            .await?;
-        let data = resp.data.ok_or(BiliError::MissingField("nav.data"))?;
-        let wbi = data.wbi_img.ok_or(BiliError::MissingField("nav.wbi_img"))?;
-        let keys = WbiKeys {
-            img_key: extract_key_from_url(&wbi.img_url),
-            sub_key: extract_key_from_url(&wbi.sub_url),
-        };
-        self.cached_wbi = Some((keys.clone(), Instant::now()));
-        Ok(keys)
+        let (_, d) = self.fetch_nav_raw().await?;
+        let wbi = d.get("wbi_img").ok_or(BiliError::MissingField("nav.wbi_img"))?;
+        let keys = WbiKeys { img_key: extract_key_from_url(&js(wbi, "img_url")), sub_key: extract_key_from_url(&js(wbi, "sub_url")) };
+        let mixin = keys.mixin_key();
+        if let Ok(mut g) = self.cached_wbi.write() { *g = Some((keys.clone(), mixin.clone(), Instant::now())); }
+        Ok((keys, mixin))
     }
 
-    pub async fn list_created_favorites(&mut self, mid: u64) -> Result<Vec<FavFolder>, BiliError> {
-        let url = format!(
-            "https://api.bilibili.com/x/v3/fav/folder/created/list-all?up_mid={mid}"
-        );
-        let resp: BiliResponse<FavListAllData> = self.send_with_backoff(&url).await?.json().await?;
-        if resp.code == -101 {
-            return Err(BiliError::Unauthorized);
-        }
-        if resp.code != 0 {
-            return Err(BiliError::Api {
-                code: resp.code,
-                message: resp.message,
-            });
-        }
-        let list = resp.data.and_then(|d| d.list).unwrap_or_default();
-        Ok(list
-            .into_iter()
-            .map(|f| FavFolder {
-                media_id: f.id,
-                title: f.title,
-                cover: normalize_bili_image_url(&f.cover),
-                media_count: f.media_count,
-                is_collected: false,
-                is_season: false,
-                mid: if f.mid == 0 { mid } else { f.mid },
-            })
-            .collect())
+    pub async fn fetch_wbi_keys(&self) -> Result<WbiKeys, BiliError> { Ok(self.fetch_wbi_keys_and_mixin().await?.0) }
+
+    pub async fn list_created_favorites(&self, mid: u64) -> Result<Vec<FavFolder>, BiliError> {
+        let d = self.get_data(&format!("https://api.bilibili.com/x/v3/fav/folder/created/list-all?up_mid={mid}"), "fav.created").await?;
+        Ok(jarr(&d, "list").iter().map(|f| FavFolder {
+            media_id: ju(f, "id"), title: js(f, "title"), cover: normalize_bili_image_url(&js(f, "cover")),
+            media_count: ju(f, "media_count") as u32, is_collected: false, is_season: false,
+            mid: { let m = ju(f, "mid"); if m == 0 { mid } else { m } },
+        }).collect())
     }
 
-    pub async fn list_collected_folders(&mut self, mid: u64) -> Result<Vec<FavFolder>, BiliError> {
+    pub async fn list_collected_folders(&self, mid: u64) -> Result<Vec<FavFolder>, BiliError> {
         let mut out = Vec::new();
         for pn in 1..=3 {
-            let url = format!(
-                "https://api.bilibili.com/x/v3/fav/folder/collected/list?up_mid={mid}&pn={pn}&ps=50&platform=web"
-            );
-            let resp: BiliResponse<FavListAllData> =
-                self.send_with_backoff(&url).await?.json().await?;
-            if resp.code != 0 {
-                break;
-            }
-            let list = resp.data.and_then(|d| d.list).unwrap_or_default();
-            let count = list.len();
-            for f in list {
-                out.push(FavFolder {
-                    media_id: f.id,
-                    title: f.title,
-                    cover: normalize_bili_image_url(&f.cover),
-                    media_count: f.media_count,
-                    is_collected: true,
-                    is_season: f.folder_type == 21,
-                    mid: f.mid,
-                });
-            }
-            if count < 50 {
-                break;
-            }
+            let v: Value = self.send_with_backoff(&format!("https://api.bilibili.com/x/v3/fav/folder/collected/list?up_mid={mid}&pn={pn}&ps=50&platform=web")).await?.json().await?;
+            if ji(&v, "code") != 0 { break; }
+            let list = v.get("data").map_or(&[][..], |d| jarr(d, "list"));
+            out.extend(list.iter().map(|f| FavFolder {
+                media_id: ju(f, "id"), title: js(f, "title"), cover: normalize_bili_image_url(&js(f, "cover")),
+                media_count: ju(f, "media_count") as u32, is_collected: true, is_season: ji(f, "type") == 21, mid: ju(f, "mid"),
+            }));
+            if list.len() < 50 { break; }
         }
         Ok(out)
     }
 
-    pub async fn get_favorite_resource_ids(
-        &mut self,
-        media_id: u64,
-    ) -> Result<Vec<FavResourceId>, BiliError> {
-        let url = format!(
-            "https://api.bilibili.com/x/v3/fav/resource/ids?media_id={media_id}"
-        );
-        let resp: BiliResponse<Vec<RawFavId>> =
-            self.send_with_backoff(&url).await?.json().await?;
-        if resp.code != 0 {
-            return Err(BiliError::Api {
-                code: resp.code,
-                message: resp.message,
-            });
+    pub async fn list_all_favorites(&self, mid: u64) -> Result<Vec<FavFolder>, BiliError> {
+        let (created_res, collected_res) = tokio::join!(self.list_created_favorites(mid), self.list_collected_folders(mid));
+        let mut folders = created_res?;
+        if let Ok(collected) = collected_res {
+            for f in collected {
+                if !folders.iter().any(|e| e.media_id == f.media_id && e.is_season == f.is_season) {
+                    folders.push(f);
+                }
+            }
         }
-        Ok(resp
-            .data
-            .unwrap_or_default()
-            .into_iter()
-            .filter_map(|item| {
-                let bvid = item.bvid.or(item.bv_id)?;
-                Some(FavResourceId {
-                    aid: item.id,
-                    bvid,
-                    rtype: item.rtype,
-                })
-            })
-            .collect())
+        Ok(folders)
     }
 
-    pub async fn get_favorite_list_page(
-        &mut self,
-        media_id: u64,
-        pn: u32,
-        ps: u32,
-    ) -> Result<FavListPage, BiliError> {
-        let url = format!(
-            "https://api.bilibili.com/x/v3/fav/resource/list?media_id={media_id}&pn={pn}&ps={ps}&platform=web"
-        );
-        let resp: BiliResponse<RawFavResourceData> =
-            self.send_with_backoff(&url).await?.json().await?;
-        if resp.code != 0 {
-            return Err(BiliError::Api {
-                code: resp.code,
-                message: resp.message,
-            });
-        }
-        let data = resp
-            .data
-            .ok_or(BiliError::MissingField("fav.resource.data"))?;
-        let raw_info = data.info.ok_or(BiliError::MissingField("fav.resource.info"))?;
-        let folder = FavFolder {
-            media_id: raw_info.id,
-            title: raw_info.title,
-            cover: normalize_bili_image_url(&raw_info.cover),
-            media_count: raw_info.media_count,
-            is_collected: false,
-            is_season: false,
-            mid: raw_info.mid,
-        };
-        let medias = data
-            .medias
-            .unwrap_or_default()
-            .into_iter()
-            .filter_map(|m| {
-                let bvid = m.bvid.or(m.bv_id)?;
-                let (owner_mid, owner_name) = m
-                    .upper
-                    .map(|u| (u.mid, u.name))
-                    .unwrap_or((0, "未知UP主".into()));
-                Some(FavMediaItem {
-                    aid: m.id,
-                    bvid,
-                    title: m.title,
-                    cover: normalize_bili_image_url(&m.cover),
-                    duration: m.duration,
-                    owner_mid,
-                    owner_name,
-                    fav_time: m.fav_time,
-                    attr: m.attr,
-                    page_count: m.page.max(1),
-                    intro: m.intro,
-                })
-            })
-            .collect();
-
-        Ok(FavListPage {
-            folder,
-            medias,
-            has_more: data.has_more,
-        })
+    pub async fn get_favorite_resource_ids(&self, media_id: u64) -> Result<Vec<FavResourceId>, BiliError> {
+        let d = self.get_data(&format!("https://api.bilibili.com/x/v3/fav/resource/ids?media_id={media_id}"), "fav.ids").await?;
+        Ok(d.as_array().into_iter().flatten().filter_map(|i| {
+            Some(FavResourceId { aid: ju(i, "id"), bvid: js_opt(i, "bvid", "bv_id")?.into(), rtype: ji(i, "type") })
+        }).collect())
     }
 
-    pub async fn get_season_archives(
-        &mut self,
-        mid: u64,
-        season_id: u64,
-        pn: u32,
-        ps: u32,
-    ) -> Result<(FavFolder, Vec<FavMediaItem>, bool), BiliError> {
-        let url = format!(
-            "https://api.bilibili.com/x/polymer/web-space/seasons_archives_list?mid={mid}&season_id={season_id}&sort_reverse=false&page_num={pn}&page_size={ps}"
-        );
-        let resp: BiliResponse<SeasonArchivesData> =
-            self.send_with_backoff(&url).await?.json().await?;
-        if resp.code != 0 {
-            return Err(BiliError::Api {
-                code: resp.code,
-                message: resp.message,
-            });
-        }
-        let data = resp.data.ok_or(BiliError::MissingField("season.data"))?;
-        let meta = data.meta.ok_or(BiliError::MissingField("season.meta"))?;
+    pub async fn get_favorite_list_page(&self, media_id: u64, pn: u32, ps: u32) -> Result<FavListPage, BiliError> {
+        let d = self.get_data(&format!("https://api.bilibili.com/x/v3/fav/resource/list?media_id={media_id}&pn={pn}&ps={ps}&platform=web"), "fav.resource.data").await?;
+        let info = d.get("info").filter(|x| !x.is_null()).ok_or(BiliError::MissingField("fav.resource.info"))?;
         let folder = FavFolder {
-            media_id: meta.season_id,
-            title: meta.name,
-            cover: normalize_bili_image_url(&meta.cover),
-            media_count: meta.total,
-            is_collected: true,
-            is_season: true,
-            mid: if meta.mid == 0 { mid } else { meta.mid },
+            media_id: ju(info, "id"), title: js(info, "title"), cover: normalize_bili_image_url(&js(info, "cover")),
+            media_count: ju(info, "media_count") as u32, is_collected: false, is_season: false, mid: ju(info, "mid"),
         };
-        let has_more = data
-            .page
-            .map(|p| (p.page_num * p.page_size) < p.total)
-            .unwrap_or(false);
-        let items = data
-            .archives
-            .unwrap_or_default()
-            .into_iter()
-            .map(|a| FavMediaItem {
-                aid: a.aid,
-                bvid: a.bvid,
-                title: a.title,
-                cover: normalize_bili_image_url(&a.pic),
-                duration: a.duration,
-                owner_mid: folder.mid,
-                owner_name: String::new(),
-                fav_time: a.pubdate,
-                attr: 0,
-                page_count: 1,
-                intro: String::new(),
+        let medias = jarr(&d, "medias").iter().filter_map(|m| {
+            let bvid = js_opt(m, "bvid", "bv_id")?.to_string();
+            let up = m.get("upper");
+            Some(FavMediaItem {
+                aid: ju(m, "id"), bvid, title: js(m, "title"), cover: normalize_bili_image_url(&js(m, "cover")),
+                duration: ju(m, "duration"), owner_mid: up.map_or(0, |u| ju(u, "mid")),
+                owner_name: up.map(|u| js(u, "name")).filter(|s| !s.is_empty()).unwrap_or_else(|| "未知UP主".into()),
+                fav_time: ju(m, "fav_time"), attr: ji(m, "attr"), page_count: (ju(m, "page") as u32).max(1), intro: js(m, "intro"),
             })
-            .collect();
+        }).collect();
+        Ok(FavListPage { folder, medias, has_more: d.get("has_more").and_then(Value::as_bool).unwrap_or(false) })
+    }
+
+    pub async fn get_season_archives(&self, mid: u64, season_id: u64, pn: u32, ps: u32) -> Result<(FavFolder, Vec<FavMediaItem>, bool), BiliError> {
+        let d = self.get_data(&format!("https://api.bilibili.com/x/polymer/web-space/seasons_archives_list?mid={mid}&season_id={season_id}&sort_reverse=false&page_num={pn}&page_size={ps}"), "season.data").await?;
+        let meta = d.get("meta").filter(|x| !x.is_null()).ok_or(BiliError::MissingField("season.meta"))?;
+        let fmid = { let m = ju(meta, "mid"); if m == 0 { mid } else { m } };
+        let folder = FavFolder {
+            media_id: ju(meta, "season_id"), title: js(meta, "name"), cover: normalize_bili_image_url(&js(meta, "cover")),
+            media_count: ju(meta, "total") as u32, is_collected: true, is_season: true, mid: fmid,
+        };
+        let has_more = d.get("page").is_some_and(|p| ju(p, "page_num").saturating_mul(ju(p, "page_size")) < ju(p, "total"));
+        let items = jarr(&d, "archives").iter().map(|a| FavMediaItem {
+            aid: ju(a, "aid"), bvid: js(a, "bvid"), title: js(a, "title"), cover: normalize_bili_image_url(&js(a, "pic")),
+            duration: ju(a, "duration"), owner_mid: fmid, owner_name: String::new(), fav_time: ju(a, "pubdate"), attr: 0, page_count: 1, intro: String::new(),
+        }).collect();
         Ok((folder, items, has_more))
     }
 
-    pub async fn get_video_detail(&mut self, bvid: &str) -> Result<VideoDetail, BiliError> {
+    pub async fn get_video_detail(&self, bvid: &str) -> Result<VideoDetail, BiliError> {
         let _ = self.init_fingerprint().await;
-        let url = format!(
-            "https://api.bilibili.com/x/web-interface/view?bvid={}",
-            url::form_urlencoded::byte_serialize(bvid.as_bytes()).collect::<String>()
-        );
-        let resp: BiliResponse<ViewData> = self.send_with_backoff(&url).await?.json().await?;
-        if resp.code != 0 {
-            return Err(BiliError::Api {
-                code: resp.code,
-                message: resp.message,
-            });
-        }
-        let d = resp.data.ok_or(BiliError::MissingField("view.data"))?;
-        let pages = d
-            .pages
-            .unwrap_or_default()
-            .into_iter()
-            .map(|p| VideoPage {
-                cid: p.cid,
-                page: p.page,
-                part: p.part,
-                duration: p.duration,
-                first_frame: p
-                    .first_frame
-                    .filter(|s| !s.trim().is_empty())
-                    .map(|s| normalize_bili_image_url(&s)),
-            })
-            .collect();
+        let d = self.get_data(&format!("https://api.bilibili.com/x/web-interface/view?bvid={}", enc_q(bvid)), "view.data").await?;
+        let pages = jarr(&d, "pages").iter().map(|p| VideoPage {
+            cid: ju(p, "cid"), page: ju(p, "page") as u32, part: js(p, "part"), duration: ju(p, "duration"),
+            first_frame: p.get("first_frame").and_then(Value::as_str).filter(|s| !s.trim().is_empty()).map(normalize_bili_image_url),
+        }).collect();
+        let owner = d.get("owner");
         Ok(VideoDetail {
-            bvid: d.bvid,
-            aid: d.aid,
-            cid: d.cid,
-            title: d.title,
-            owner_name: d.owner.name,
-            owner_mid: d.owner.mid,
-            pic: normalize_bili_image_url(&d.pic),
-            duration_sec: d.duration,
-            tname: d.tname,
-            desc: d.desc,
-            pages,
+            bvid: js(&d, "bvid"), aid: ju(&d, "aid"), cid: ju(&d, "cid"), title: js(&d, "title"),
+            owner_name: owner.map_or_else(String::new, |o| js(o, "name")), owner_mid: owner.map_or(0, |o| ju(o, "mid")),
+            pic: normalize_bili_image_url(&js(&d, "pic")), duration_sec: ju(&d, "duration"), tname: js(&d, "tname"), desc: js(&d, "desc"), pages,
         })
     }
 
-    pub async fn search_videos(
-        &mut self,
-        keyword: &str,
-        pn: u32,
-    ) -> Result<Vec<SearchVideoItem>, BiliError> {
+    pub async fn search_videos(&self, keyword: &str, pn: u32) -> Result<Vec<SearchVideoItem>, BiliError> {
+        let d = self.get_wbi_data("https://api.bilibili.com/x/web-interface/wbi/search/type", &[
+            ("search_type", "video".into()), ("keyword", keyword.into()), ("page", pn.max(1).to_string()), ("page_size", "20".into()),
+        ], "search.data").await?;
+        Ok(jarr(&d, "result").iter().filter(|i| !js(i, "bvid").is_empty()).map(|i| SearchVideoItem {
+            bvid: js(i, "bvid"), aid: ju(i, "aid"), title: strip_search_highlight(&js(i, "title")), author: js(i, "author"),
+            mid: ju(i, "mid"), pic: normalize_bili_image_url(&js(i, "pic")), duration_sec: parse_duration_str(&js(i, "duration")),
+            play: ju(i, "play"), tag: js(i, "tag"),
+        }).collect())
+    }
+
+    pub async fn get_related_videos(&self, bvid: &str) -> Result<Vec<RelatedVideoItem>, BiliError> {
         let _ = self.init_fingerprint().await;
-        let keys = self.fetch_wbi_keys().await?;
-
-        let mut params = BTreeMap::new();
-        params.insert("search_type".to_string(), "video".to_string());
-        params.insert("keyword".to_string(), keyword.to_string());
-        params.insert("page".to_string(), pn.max(1).to_string());
-        params.insert("page_size".to_string(), "20".to_string());
-
-        let signed_qs = sign_wbi_params(params, &keys);
-        let url = format!("https://api.bilibili.com/x/web-interface/wbi/search/type?{signed_qs}");
-
-        let resp: BiliResponse<SearchResultData> = self.send_with_backoff(&url).await?.json().await?;
-        if resp.code == -352 || resp.code == -412 {
-            // Invalidate cached WBI keys and retry once
-            self.cached_wbi = None;
-            let keys2 = self.fetch_wbi_keys().await?;
-            let mut params2 = BTreeMap::new();
-            params2.insert("search_type".to_string(), "video".to_string());
-            params2.insert("keyword".to_string(), keyword.to_string());
-            params2.insert("page".to_string(), pn.max(1).to_string());
-            params2.insert("page_size".to_string(), "20".to_string());
-            let signed2 = sign_wbi_params(params2, &keys2);
-            let url2 = format!(
-                "https://api.bilibili.com/x/web-interface/wbi/search/type?{signed2}"
-            );
-            let resp2: BiliResponse<SearchResultData> =
-                self.send_with_backoff(&url2).await?.json().await?;
-            if resp2.code != 0 {
-                return Err(BiliError::Api {
-                    code: resp2.code,
-                    message: resp2.message,
-                });
+        let d = self.get_data(&format!("https://api.bilibili.com/x/web-interface/archive/related?bvid={}", enc_q(bvid)), "related.data").await?;
+        Ok(d.as_array().into_iter().flatten().filter(|r| !js(r, "bvid").is_empty()).map(|r| {
+            let o = r.get("owner");
+            RelatedVideoItem {
+                bvid: js(r, "bvid"), aid: ju(r, "aid"), cid: ju(r, "cid"), title: js(r, "title"),
+                owner_name: o.map(|x| js(x, "name")).filter(|s| !s.is_empty()).unwrap_or_else(|| "未知UP主".into()),
+                owner_mid: o.map_or(0, |x| ju(x, "mid")), pic: normalize_bili_image_url(&js(r, "pic")),
+                duration_sec: ju(r, "duration"), tname: js(r, "tname"),
             }
-            return Ok(map_search_items(resp2.data.and_then(|d| d.result).unwrap_or_default()));
-        }
-        if resp.code != 0 {
-            return Err(BiliError::Api {
-                code: resp.code,
-                message: resp.message,
-            });
-        }
-        Ok(map_search_items(
-            resp.data.and_then(|d| d.result).unwrap_or_default(),
-        ))
+        }).collect())
     }
 
-    pub async fn get_related_videos(
-        &mut self,
-        bvid: &str,
-    ) -> Result<Vec<RelatedVideoItem>, BiliError> {
-        let _ = self.init_fingerprint().await;
-        let url = format!(
-            "https://api.bilibili.com/x/web-interface/archive/related?bvid={}",
-            url::form_urlencoded::byte_serialize(bvid.as_bytes()).collect::<String>()
-        );
-        let resp: BiliResponse<Vec<RelatedItemRaw>> =
-            self.send_with_backoff(&url).await?.json().await?;
-        if resp.code != 0 {
-            return Err(BiliError::Api {
-                code: resp.code,
-                message: resp.message,
-            });
-        }
-        Ok(resp
-            .data
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|r| !r.bvid.is_empty())
-            .map(|r| {
-                let (owner_mid, owner_name) = r
-                    .owner
-                    .map(|o| (o.mid, o.name))
-                    .unwrap_or((0, "未知UP主".into()));
-                RelatedVideoItem {
-                    bvid: r.bvid,
-                    aid: r.aid,
-                    cid: r.cid,
-                    title: r.title,
-                    owner_name,
-                    owner_mid,
-                    pic: normalize_bili_image_url(&r.pic),
-                    duration_sec: r.duration,
-                    tname: r.tname,
-                }
-            })
-            .collect())
-    }
-
-    pub async fn get_dash_audio_streams(
-        &mut self,
-        bvid: &str,
-        cid: u64,
-    ) -> Result<Vec<AudioStreamCandidate>, BiliError> {
-        let _ = self.init_fingerprint().await;
-        let keys = self.fetch_wbi_keys().await?;
-
-        let mut params = BTreeMap::new();
-        params.insert("bvid".to_string(), bvid.to_string());
-        params.insert("cid".to_string(), cid.to_string());
-        params.insert("qn".to_string(), "120".to_string());
-        params.insert("fnval".to_string(), "4048".to_string());
-        params.insert("fnver".to_string(), "0".to_string());
-        params.insert("fourk".to_string(), "1".to_string());
-
-        let signed_qs = sign_wbi_params(params, &keys);
-        let url = format!("https://api.bilibili.com/x/player/wbi/playurl?{signed_qs}");
-
-        let resp: BiliResponse<PlayUrlData> = self.send_with_backoff(&url).await?.json().await?;
-        if resp.code != 0 {
-            return Err(BiliError::Api {
-                code: resp.code,
-                message: resp.message,
-            });
-        }
-
-        let dash = resp
-            .data
-            .and_then(|d| d.dash)
-            .ok_or(BiliError::MissingField("playurl.data.dash"))?;
-
+    pub async fn get_dash_audio_streams(&self, bvid: &str, cid: u64) -> Result<Vec<AudioStreamCandidate>, BiliError> {
+        let d = self.get_wbi_data("https://api.bilibili.com/x/player/wbi/playurl", &[
+            ("bvid", bvid.into()), ("cid", cid.to_string()), ("qn", "120".into()), ("fnval", "4048".into()), ("fnver", "0".into()), ("fourk", "1".into()),
+        ], "playurl.data").await?;
+        let dash = d.get("dash").filter(|x| !x.is_null()).ok_or(BiliError::MissingField("playurl.data.dash"))?;
+        let mut seen = HashSet::new();
         let mut out = Vec::new();
-        if let Some(flac_stream) = dash.flac.and_then(|f| f.audio) {
-            out.push(to_candidate(flac_stream));
+        if let Some(flac) = dash.pointer("/flac/audio").and_then(parse_dash_stream) {
+            seen.insert(flac.id);
+            out.push(flac);
         }
-
-        let mut std_streams: Vec<AudioStreamCandidate> = dash
-            .audio
-            .into_iter()
-            // Skip Dolby E-AC3 (30250) since symphonia does not decode E-AC3.
-            .filter(|s| s.id != 30250)
-            .map(to_candidate)
-            .collect();
-
-        // Priority: 30251 Hi-Res FLAC > 30280 (192K) > 30232 (132K) > 30216 (64K)
+        let mut std_streams: Vec<_> = jarr(dash, "audio").iter().filter_map(parse_dash_stream)
+            .filter(|s| s.id != 30250 && seen.insert(s.id)).collect();
         std_streams.sort_by_key(|s| std::cmp::Reverse(quality_rank(s.id, s.bandwidth)));
         out.extend(std_streams);
-
-        if out.is_empty() {
-            return Err(BiliError::MissingField("dash.audio"));
-        }
+        if out.is_empty() { return Err(BiliError::MissingField("dash.audio")); }
         Ok(out)
     }
 
-    /// Fetches synchronized lyrics / CC subtitles + timed Bilibili danmaku waterfall for a track.
     pub async fn get_track_lyrics_bundle(
-        &mut self,
-        bvid: &str,
-        cid_override: Option<u64>,
-        title_hint: &str,
-        artist_hint: &str,
+        &self, bvid: &str, cid_override: Option<u64>, title_hint: &str, artist_hint: &str,
     ) -> Result<TrackLyricsBundle, BiliError> {
         let detail = self.get_video_detail(bvid).await?;
         let target_cid = cid_override.filter(|&c| c > 0).unwrap_or(detail.cid);
         let target_page = detail.pages.iter().find(|p| p.cid == target_cid);
-        let target_duration = target_page
-            .map(|p| p.duration)
-            .filter(|&d| d > 0)
-            .unwrap_or(detail.duration_sec);
-
-        let mut lines: Vec<LyricLineItem> = Vec::new();
-        let mut source_label = String::new();
-
-        // 1. Priority 1: Video's own original Bilibili subtitles (CC manual Chinese -> other manual -> AI zh -> others)
-        let mut subtitle_metas = self.fetch_video_subtitles_meta(&detail.bvid, target_cid).await;
-        subtitle_metas.sort_by_key(|m| subtitle_priority_rank(m));
-
-        for item in subtitle_metas {
-            let sub_url = normalize_bili_image_url(&item.subtitle_url);
-            if sub_url.is_empty() {
-                continue;
-            }
-            let Ok(sub_resp) = self
-                .http
-                .get(&sub_url)
-                .header(REFERER, "https://www.bilibili.com/")
-                .timeout(Duration::from_secs(6))
-                .send()
-                .await
-            else {
-                continue;
-            };
-            if !sub_resp.status().is_success() {
-                continue;
-            }
-            let Ok(body_json) = sub_resp.json::<BiliSubtitleJson>().await else {
-                continue;
-            };
-            let parsed: Vec<LyricLineItem> = body_json
-                .body
-                .into_iter()
-                .filter(|b| !b.content.trim().is_empty())
-                .map(|b| LyricLineItem {
-                    time_sec: b.from,
-                    end_sec: b.to.max(b.from + 1.2),
-                    text: b.content.trim().to_string(),
-                    sub_text: if item.lan_doc.is_empty() {
-                        None
-                    } else {
-                        Some(item.lan_doc.clone())
-                    },
-                    kind: "subtitle".to_string(),
-                })
-                .collect();
-            if !parsed.is_empty() {
-                let kind_badge = if item.lan.starts_with("ai-") || item.ai_type != 0 {
-                    "AI 原视频字幕"
-                } else {
-                    "原视频 CC 字幕"
-                };
-                source_label = format!(
-                    "{kind_badge} ({})",
-                    if item.lan_doc.is_empty() {
-                        item.lan.as_str()
-                    } else {
-                        item.lan_doc.as_str()
-                    }
-                );
-                lines = parsed;
-                break;
-            }
-        }
-
-        // 2. Priority 2: Search & align synced lyrics strictly matching the song title/artist/duration
+        let target_duration = target_page.map(|p| p.duration).filter(|&d| d > 0).unwrap_or(detail.duration_sec);
         let part_hint = target_page.map(|p| p.part.as_str()).unwrap_or("");
-        let (target_song, inferred_artist) =
-            extract_song_and_artist_hint(&detail.title, title_hint, part_hint, artist_hint);
-        let skip_lyrics_search = is_strict_instrumental(&target_song, part_hint, &detail.title);
+        let (target_song, inferred_artist) = extract_song_and_artist_hint(&detail.title, title_hint, part_hint, artist_hint);
+        let skip_lyrics = is_strict_instrumental(&target_song, part_hint, &detail.title);
 
-        if lines.is_empty() && !target_song.is_empty() && !skip_lyrics_search {
-            if let Some((matched_label, matched_lines)) = self
-                .search_aligned_lyrics(&target_song, &inferred_artist, target_duration)
-                .await
-            {
-                source_label = matched_label;
-                lines = matched_lines;
+        let lyrics_fut = async {
+            let mut metas = self.fetch_subtitles_meta(&detail.bvid, target_cid).await;
+            metas.sort_by_key(|(lan, doc, _, ai)| subtitle_priority_rank(lan, doc, *ai));
+            for (lan, lan_doc, raw_url, ai_type) in metas {
+                let sub_url = normalize_bili_image_url(&raw_url);
+                if sub_url.is_empty() { continue; }
+                let Ok(resp) = self.http.get(&sub_url).header(REFERER, "https://www.bilibili.com/").timeout(Duration::from_secs(6)).send().await else { continue };
+                if !resp.status().is_success() { continue; }
+                let Ok(body) = resp.json::<Value>().await else { continue };
+                let parsed: Vec<LyricLineItem> = jarr(&body, "body").iter().filter_map(|b| {
+                    let text = js(b, "content");
+                    let t = text.trim();
+                    let from = jf(b, "from");
+                    if t.is_empty() || !from.is_finite() || from < 0.0 { return None; }
+                    let to = jf(b, "to");
+                    Some(LyricLineItem {
+                        time_sec: from,
+                        end_sec: (if to.is_finite() { to } else { from + 1.2 }).max(from + 1.2),
+                        text: t.to_string(),
+                        sub_text: (!lan_doc.is_empty()).then(|| lan_doc.clone()),
+                        kind: "subtitle".into(),
+                    })
+                }).collect();
+                if !parsed.is_empty() {
+                    let badge = if lan.starts_with("ai-") || ai_type != 0 { "AI 原视频字幕" } else { "原视频 CC 字幕" };
+                    let lang = if lan_doc.is_empty() { lan.as_str() } else { lan_doc.as_str() };
+                    return (format!("{badge} ({lang})"), parsed);
+                }
             }
-        }
+            if !target_song.is_empty() && !skip_lyrics {
+                if let Some(found) = self.search_aligned_lyrics(&target_song, &inferred_artist, target_duration).await {
+                    return found;
+                }
+            }
+            (String::new(), Vec::new())
+        };
 
-        // 3. Always fetch genuine Bilibili timed Danmaku pool (`seg.so` protobuf -> `comment.bilibili.com/{cid}.xml`)
-        let danmaku = self
-            .fetch_danmaku_lines(detail.aid, target_cid, target_duration)
-            .await
-            .unwrap_or_default();
-
+        let ((mut source_label, lines), danmaku_res) = tokio::join!(lyrics_fut, self.fetch_danmaku_lines(detail.aid, target_cid, target_duration));
+        let danmaku = danmaku_res.unwrap_or_default();
         if lines.is_empty() {
-            source_label = if skip_lyrics_search {
-                "纯音乐 / 器乐曲目（无原字幕）".to_string()
-            } else {
-                "暂无视频原字幕，未匹配到对齐歌词".to_string()
-            };
+            source_label = if skip_lyrics { "纯音乐 / 器乐曲目（无原字幕）" } else { "暂无视频原字幕，未匹配到对齐歌词" }.into();
         }
-        if !danmaku.is_empty() {
-            source_label = format!("{source_label} · 含 {} 条 B 站时间轴弹幕", danmaku.len());
-        }
-
+        if !danmaku.is_empty() { source_label = format!("{source_label} · 含 {} 条 B 站时间轴弹幕", danmaku.len()); }
         Ok(TrackLyricsBundle {
-            bvid: detail.bvid,
-            cid: target_cid,
-            title: detail.title,
-            owner_name: detail.owner_name,
-            duration_sec: target_duration,
-            source_label,
-            description: detail.desc,
-            pages: detail.pages,
-            lines,
-            danmaku,
+            bvid: detail.bvid, cid: target_cid, title: detail.title, owner_name: detail.owner_name,
+            duration_sec: target_duration, source_label, description: detail.desc, pages: detail.pages, lines, danmaku,
         })
     }
 
-    async fn fetch_video_subtitles_meta(
-        &mut self,
-        bvid: &str,
-        cid: u64,
-    ) -> Vec<PlayerV2SubtitleMeta> {
-        // Prefer WBI player/v2 (returns CC & AI subtitles when logged in)
-        if let Ok(keys) = self.fetch_wbi_keys().await {
-            let mut params = BTreeMap::new();
-            params.insert("bvid".to_string(), bvid.to_string());
-            params.insert("cid".to_string(), cid.to_string());
-            let signed_qs = sign_wbi_params(params, &keys);
-            let v2_url = format!("https://api.bilibili.com/x/player/wbi/v2?{signed_qs}");
-            if let Ok(resp) = self.send_with_backoff(&v2_url).await {
-                if let Ok(v2) = resp.json::<BiliResponse<PlayerV2Data>>().await {
-                    let subs = v2
-                        .data
-                        .and_then(|d| d.subtitle)
-                        .map(|s| s.subtitles)
-                        .unwrap_or_default();
-                    if !subs.is_empty() {
-                        return subs;
-                    }
-                }
-            }
+    async fn fetch_subtitles_meta(&self, bvid: &str, cid: u64) -> Vec<(String, String, String, i32)> {
+        let extract = |v: &Value| -> Vec<(String, String, String, i32)> {
+            v.pointer("/subtitle/subtitles").and_then(Value::as_array).into_iter().flatten()
+                .map(|m| (js(m, "lan"), js(m, "lan_doc"), js(m, "subtitle_url"), ji(m, "ai_type") as i32)).collect()
+        };
+        if let Ok(d) = self.get_wbi_data("https://api.bilibili.com/x/player/wbi/v2", &[("bvid", bvid.into()), ("cid", cid.to_string())], "player.v2").await {
+            let subs = extract(&d);
+            if !subs.is_empty() { return subs; }
         }
-
-        // Fallback to non-WBI /x/player/v2 endpoint
-        let fallback_url = format!("https://api.bilibili.com/x/player/v2?bvid={bvid}&cid={cid}");
-        if let Ok(resp) = self.send_with_backoff(&fallback_url).await {
-            if let Ok(v2) = resp.json::<BiliResponse<PlayerV2Data>>().await {
-                return v2
-                    .data
-                    .and_then(|d| d.subtitle)
-                    .map(|s| s.subtitles)
-                    .unwrap_or_default();
+        let fb = format!("https://api.bilibili.com/x/player/v2?bvid={}&cid={cid}", enc_q(bvid));
+        if let Ok(resp) = self.send_with_backoff(&fb).await {
+            if let Ok(v) = resp.json::<Value>().await {
+                if let Some(d) = v.get("data") { return extract(d); }
             }
         }
         Vec::new()
     }
 
-    async fn search_aligned_lyrics(
-        &self,
-        song_title: &str,
-        artist: &str,
-        target_duration: u64,
-    ) -> Option<(String, Vec<LyricLineItem>)> {
+    async fn search_aligned_lyrics(&self, song_title: &str, artist: &str, target_duration: u64) -> Option<(String, Vec<LyricLineItem>)> {
+        let (kt, ka_t) = (normalize_match_key(song_title), normalize_match_key(artist));
+        if kt.is_empty() { return None; }
         let mut best: Option<(i32, String, Vec<LyricLineItem>)> = None;
 
-        // 1. Search LRCLIB (structured track_name + artist_name first, then keyword q fallback)
-        let mut lrclib_urls = Vec::new();
-        let enc_title: String =
-            url::form_urlencoded::byte_serialize(song_title.as_bytes()).collect();
+        let enc_t = enc_q(song_title);
+        let mut urls = Vec::with_capacity(3);
         if !artist.is_empty() {
-            let enc_artist: String =
-                url::form_urlencoded::byte_serialize(artist.as_bytes()).collect();
-            lrclib_urls.push(format!(
-                "https://lrclib.net/api/search?track_name={enc_title}&artist_name={enc_artist}"
-            ));
-            let combo: String = url::form_urlencoded::byte_serialize(
-                format!("{song_title} {artist}").as_bytes(),
-            )
-            .collect();
-            lrclib_urls.push(format!("https://lrclib.net/api/search?q={combo}"));
+            urls.push(format!("https://lrclib.net/api/search?track_name={enc_t}&artist_name={}", enc_q(artist)));
+            urls.push(format!("https://lrclib.net/api/search?q={}", enc_q(&format!("{song_title} {artist}"))));
         }
-        lrclib_urls.push(format!("https://lrclib.net/api/search?q={enc_title}"));
+        urls.push(format!("https://lrclib.net/api/search?q={enc_t}"));
 
-        for url in lrclib_urls {
-            let Ok(resp) = self
-                .http
-                .get(&url)
-                .timeout(Duration::from_millis(3500))
-                .send()
-                .await
-            else {
-                continue;
-            };
-            if !resp.status().is_success() {
-                continue;
-            }
-            let Ok(items) = resp.json::<Vec<LrclibItem>>().await else {
-                continue;
-            };
+        for url in urls {
+            let Ok(resp) = self.http.get(&url).timeout(Duration::from_millis(3500)).send().await else { continue };
+            if !resp.status().is_success() { continue; }
+            let Ok(items) = resp.json::<Vec<Value>>().await else { continue };
             for hit in items {
-                let Some(synced) = hit.synced_lyrics else {
-                    continue;
-                };
-                let parsed = parse_lrc_lines(&synced, target_duration as f64);
-                let cand_title = hit.track_name.unwrap_or_default();
-                let cand_artist = hit.artist_name.unwrap_or_default();
-                if let Some(score) = score_lyric_candidate(
-                    song_title,
-                    artist,
-                    target_duration,
-                    &cand_title,
-                    &cand_artist,
-                    hit.duration.unwrap_or(0.0),
-                    &parsed,
-                ) {
-                    let label = if cand_artist.is_empty() {
-                        format!("对齐歌词 · {cand_title} (LRCLIB)")
-                    } else {
-                        format!("对齐歌词 · {cand_title} - {cand_artist} (LRCLIB)")
-                    };
-                    let replace = best.as_ref().map(|b| score > b.0).unwrap_or(true);
-                    if replace {
-                        best = Some((score, label, parsed));
+                let Some(synced) = hit.get("syncedLyrics").and_then(Value::as_str).filter(|s| !s.is_empty()) else { continue };
+                let cand_title = js(&hit, "trackName");
+                let Some(base) = score_keys_and_duration(&kt, &normalize_match_key(&cand_title), target_duration, jf(&hit, "duration")) else { continue };
+                let parsed = parse_lrc_lines(synced, target_duration as f64);
+                let cand_artist = js(&hit, "artistName");
+                if let Some(score) = finish_lyric_score(base, &ka_t, &cand_artist, &parsed) {
+                    if best.as_ref().is_none_or(|b| score > b.0) {
+                        let lbl = if cand_artist.is_empty() { format!("对齐歌词 · {cand_title} (LRCLIB)") } else { format!("对齐歌词 · {cand_title} - {cand_artist} (LRCLIB)") };
+                        best = Some((score, lbl, parsed));
                     }
                 }
             }
-            if best.as_ref().map(|b| b.0 >= 120).unwrap_or(false) {
-                break;
-            }
+            if best.as_ref().is_some_and(|b| b.0 >= 120) { break; }
         }
-
-        // 2. Fallback to NetEase public lyrics search when LRCLIB had no high-confidence alignment
         if best.is_none() {
-            let kw = if artist.is_empty() {
-                song_title.to_string()
-            } else {
-                format!("{song_title} {artist}")
-            };
-            if let Some(ne_best) = self
-                .search_netease_aligned_lyrics(&kw, song_title, artist, target_duration)
-                .await
-            {
-                best = Some(ne_best);
-            }
+            let kw = if artist.is_empty() { song_title.to_string() } else { format!("{song_title} {artist}") };
+            best = self.search_netease_lyrics(&kw, &kt, &ka_t, target_duration).await;
         }
-
-        best.map(|(_, label, lines)| (label, lines))
+        best.map(|(_, l, lines)| (l, lines))
     }
 
-    async fn search_netease_aligned_lyrics(
-        &self,
-        query: &str,
-        song_title: &str,
-        artist: &str,
-        target_duration: u64,
-    ) -> Option<(i32, String, Vec<LyricLineItem>)> {
-        let resp = self
-            .http
-            .post("https://music.163.com/api/search/get")
-            .header(REFERER, "https://music.163.com/")
-            .form(&[("s", query), ("type", "1"), ("limit", "5")])
-            .timeout(Duration::from_millis(3500))
-            .send()
-            .await
-            .ok()?;
-        if !resp.status().is_success() {
-            return None;
-        }
-        let search_data = resp.json::<NeteaseSearchResp>().await.ok()?;
-        let songs = search_data.result.map(|r| r.songs).unwrap_or_default();
-
+    async fn search_netease_lyrics(&self, query: &str, kt: &str, ka_t: &str, target_duration: u64) -> Option<(i32, String, Vec<LyricLineItem>)> {
+        let resp = self.http.post("https://music.163.com/api/search/get").header(REFERER, "https://music.163.com/")
+            .form(&[("s", query), ("type", "1"), ("limit", "5")]).timeout(Duration::from_millis(3500)).send().await.ok()?;
+        if !resp.status().is_success() { return None; }
+        let v: Value = resp.json().await.ok()?;
+        let songs = v.pointer("/result/songs").and_then(Value::as_array)?;
         let mut best: Option<(i32, String, Vec<LyricLineItem>)> = None;
-        for song in songs.into_iter().take(4) {
-            let cand_artist = song
-                .artists
-                .into_iter()
-                .map(|a| a.name)
-                .filter(|n| !n.is_empty())
-                .collect::<Vec<_>>()
-                .join(" / ");
-            let cand_dur_sec = (song.duration as f64) / 1000.0;
-            // Quick title/duration pre-check before fetching individual lyric payload
-            if score_title_and_duration_only(song_title, &song.name, target_duration, cand_dur_sec)
-                .is_none()
-            {
-                continue;
-            }
-
-            let lrc_url = format!(
-                "https://music.163.com/api/song/lyric?id={}&lv=1&kv=1&tv=-1",
-                song.id
-            );
-            let Ok(lrc_resp) = self
-                .http
-                .get(&lrc_url)
-                .header(REFERER, "https://music.163.com/")
-                .timeout(Duration::from_millis(3000))
-                .send()
-                .await
-            else {
-                continue;
-            };
-            let Ok(lrc_json) = lrc_resp.json::<NeteaseLyricResp>().await else {
-                continue;
-            };
-            let Some(raw_lrc) = lrc_json.lrc.map(|l| l.lyric).filter(|s| !s.is_empty()) else {
-                continue;
-            };
-            let parsed = parse_lrc_lines(&raw_lrc, target_duration as f64);
-            if let Some(score) = score_lyric_candidate(
-                song_title,
-                artist,
-                target_duration,
-                &song.name,
-                &cand_artist,
-                cand_dur_sec,
-                &parsed,
-            ) {
-                let label = if cand_artist.is_empty() {
-                    format!("对齐歌词 · {} (云音乐)", song.name)
-                } else {
-                    format!("对齐歌词 · {} - {} (云音乐)", song.name, cand_artist)
-                };
-                if best.as_ref().map(|b| score > b.0).unwrap_or(true) {
-                    best = Some((score, label, parsed));
+        for s in songs.iter().take(4) {
+            let name = js(s, "name");
+            let cand_dur = ju(s, "duration") as f64 / 1000.0;
+            let Some(base) = score_keys_and_duration(kt, &normalize_match_key(&name), target_duration, cand_dur) else { continue };
+            let cand_artist = jarr(s, "artists").iter().map(|a| js(a, "name")).filter(|n| !n.is_empty()).collect::<Vec<_>>().join(" / ");
+            let lrc_url = format!("https://music.163.com/api/song/lyric?id={}&lv=1&kv=1&tv=-1", ju(s, "id"));
+            let Ok(r) = self.http.get(&lrc_url).header(REFERER, "https://music.163.com/").timeout(Duration::from_millis(3000)).send().await else { continue };
+            let Ok(lv) = r.json::<Value>().await else { continue };
+            let Some(raw_lrc) = lv.pointer("/lrc/lyric").and_then(Value::as_str).filter(|s| !s.is_empty()) else { continue };
+            let parsed = parse_lrc_lines(raw_lrc, target_duration as f64);
+            if let Some(score) = finish_lyric_score(base, ka_t, &cand_artist, &parsed) {
+                if best.as_ref().is_none_or(|b| score > b.0) {
+                    let lbl = if cand_artist.is_empty() { format!("对齐歌词 · {name} (云音乐)") } else { format!("对齐歌词 · {name} - {cand_artist} (云音乐)") };
+                    best = Some((score, lbl, parsed));
                 }
             }
         }
         best
     }
 
-    async fn fetch_danmaku_lines(
-        &mut self,
-        aid: u64,
-        cid: u64,
-        duration_sec: u64,
-    ) -> Result<Vec<LyricLineItem>, BiliError> {
+    async fn fetch_danmaku_lines(&self, aid: u64, cid: u64, duration_sec: u64) -> Result<Vec<LyricLineItem>, BiliError> {
         let _ = self.init_fingerprint().await;
-
-        // Primary: Bilibili Protobuf dm/web/seg.so (up to 3 segments x 6 minutes = 18 min coverage)
         if aid > 0 && cid > 0 {
-            let max_seg = if duration_sec > 720 {
-                3u32
-            } else if duration_sec > 360 {
-                2u32
-            } else {
-                1u32
-            };
+            let max_seg = if duration_sec > 720 { 3 } else if duration_sec > 360 { 2 } else { 1 };
             let mut seg_items = Vec::new();
-            for seg_idx in 1..=max_seg {
-                let seg_url = format!(
-                    "https://api.bilibili.com/x/v2/dm/web/seg.so?type=1&oid={cid}&pid={aid}&segment_index={seg_idx}"
-                );
-                if let Ok(resp) = self.send_with_backoff(&seg_url).await {
-                    if resp.status().is_success() {
-                        if let Ok(bytes) = resp.bytes().await {
-                            seg_items.extend(parse_danmaku_seg_proto(&bytes));
-                        }
+            for seg in 1..=max_seg {
+                let url = format!("https://api.bilibili.com/x/v2/dm/web/seg.so?type=1&oid={cid}&pid={aid}&segment_index={seg}");
+                if let Ok(r) = self.send_with_backoff(&url).await {
+                    if r.status().is_success() {
+                        if let Ok(bytes) = r.bytes().await { parse_danmaku_seg_proto_raw(&bytes, &mut seg_items); }
                     }
                 }
             }
-            if !seg_items.is_empty() {
-                return Ok(dedup_and_cap_danmaku(seg_items));
-            }
+            if !seg_items.is_empty() { return Ok(dedup_and_cap_danmaku(seg_items)); }
         }
-
-        // Secondary fallback: comment.bilibili.com/{cid}.xml (raw deflate / zlib / gzip / utf8 XML)
-        let comment_xml_url = format!("https://comment.bilibili.com/{cid}.xml");
-        if let Ok(resp) = self.send_with_backoff(&comment_xml_url).await {
-            if resp.status().is_success() {
-                if let Ok(bytes) = resp.bytes().await {
-                    let xml_text = decode_danmaku_bytes(&bytes);
-                    let items = parse_danmaku_xml(&xml_text);
-                    if !items.is_empty() {
-                        return Ok(items);
+        for url in [format!("https://comment.bilibili.com/{cid}.xml"), format!("https://api.bilibili.com/x/v1/dm/list.so?oid={cid}")] {
+            if let Ok(r) = self.send_with_backoff(&url).await {
+                if r.status().is_success() {
+                    if let Ok(bytes) = r.bytes().await {
+                        let items = parse_danmaku_xml(&decode_danmaku_bytes(&bytes));
+                        if !items.is_empty() { return Ok(items); }
                     }
                 }
             }
         }
-
-        // Last resort: legacy list.so endpoint (only when returning HTTP 200)
-        let legacy_url = format!("https://api.bilibili.com/x/v1/dm/list.so?oid={cid}");
-        if let Ok(resp) = self.send_with_backoff(&legacy_url).await {
-            if resp.status().is_success() {
-                if let Ok(bytes) = resp.bytes().await {
-                    let xml_text = decode_danmaku_bytes(&bytes);
-                    let items = parse_danmaku_xml(&xml_text);
-                    if !items.is_empty() {
-                        return Ok(items);
-                    }
-                }
-            }
-        }
-
         Ok(Vec::new())
     }
 }
 
+fn parse_dash_stream(v: &Value) -> Option<AudioStreamCandidate> {
+    let base_url = js_opt(v, "baseUrl", "base_url")?.to_string();
+    let id = ju(v, "id") as u32;
+    let backup_urls = v.get("backupUrl").or_else(|| v.get("backup_url")).and_then(Value::as_array)
+        .into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect();
+    Some(AudioStreamCandidate {
+        id,
+        quality_label: match id { 30251 => "Hi-Res FLAC".into(), 30280 => "192K AAC".into(), 30232 => "132K AAC".into(), 30216 => "64K AAC".into(), o => format!("ID-{o}") },
+        codec: js(v, "codecs"),
+        mime_type: js_opt(v, "mimeType", "mime_type").unwrap_or("").into(),
+        bandwidth: ju(v, "bandwidth"),
+        base_url,
+        backup_urls,
+    })
+}
+
 pub fn normalize_bili_image_url(raw: &str) -> String {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return String::new();
-    }
-    if trimmed.starts_with("//") {
-        format!("https:{trimmed}")
-    } else if let Some(rest) = trimmed.strip_prefix("http://") {
-        format!("https://{rest}")
-    } else {
-        trimmed.to_string()
-    }
+    let t = raw.trim();
+    if t.is_empty() { String::new() }
+    else if t.starts_with("//") { format!("https:{t}") }
+    else if let Some(rest) = t.strip_prefix("http://") { format!("https://{rest}") }
+    else { t.to_string() }
 }
 
-fn map_search_items(raw: Vec<RawSearchVideo>) -> Vec<SearchVideoItem> {
-    raw.into_iter()
-        .filter(|item| !item.bvid.is_empty())
-        .map(|item| SearchVideoItem {
-            bvid: item.bvid,
-            aid: item.aid,
-            title: strip_search_highlight(&item.title),
-            author: item.author,
-            mid: item.mid,
-            pic: normalize_bili_image_url(&item.pic),
-            duration_sec: parse_duration_str(&item.duration),
-            play: item.play.as_u64().unwrap_or(0),
-            tag: item.tag,
-        })
-        .collect()
+/// Single-pass UTF-8-safe XML entity & highlight stripper (first-byte dispatch, zero double-decode, zero-copy fast path).
+fn clean_entities_and_highlight(s: &str, strip_em: bool) -> Cow<'_, str> {
+    if !s.as_bytes().iter().any(|&b| b == b'&' || (strip_em && b == b'<')) {
+        return Cow::Borrowed(s.trim());
+    }
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while !rest.is_empty() {
+        let b0 = rest.as_bytes()[0];
+        if strip_em && b0 == b'<' {
+            if let Some(a) = rest.strip_prefix("<em class=\"keyword\">").or_else(|| rest.strip_prefix("<em>")).or_else(|| rest.strip_prefix("</em>")) {
+                rest = a; continue;
+            }
+        } else if b0 == b'&' && rest.len() >= 4 {
+            let matched = match rest.as_bytes()[1] {
+                b'a' => rest.strip_prefix("&amp;").map(|a| ("&", a)).or_else(|| rest.strip_prefix("&apos;").map(|a| ("'", a))),
+                b'l' => rest.strip_prefix("&lt;").map(|a| ("<", a)),
+                b'g' => rest.strip_prefix("&gt;").map(|a| (">", a)),
+                b'q' => rest.strip_prefix("&quot;").map(|a| ("\"", a)),
+                b'#' => rest.strip_prefix("&#39;").map(|a| ("'", a)),
+                b'n' => rest.strip_prefix("&nbsp;").map(|a| (" ", a)),
+                _ => None,
+            };
+            if let Some((rep, a)) = matched { out.push_str(rep); rest = a; continue; }
+        }
+        let next = rest.as_bytes()[1..].iter().position(|&b| b == b'&' || (strip_em && b == b'<')).map_or(rest.len(), |p| p + 1);
+        out.push_str(&rest[..next]);
+        rest = &rest[next..];
+    }
+    let trimmed = out.trim();
+    if trimmed.len() == out.len() { Cow::Owned(out) } else { Cow::Owned(trimmed.to_string()) }
 }
 
-pub fn strip_search_highlight(s: &str) -> String {
-    s.replace("<em class=\"keyword\">", "")
-        .replace("</em>", "")
-        .replace("&amp;", "&")
-        .replace("&quot;", "\"")
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .trim()
-        .to_string()
-}
+pub fn strip_search_highlight(s: &str) -> String { clean_entities_and_highlight(s, true).into_owned() }
 
 pub fn parse_duration_str(s: &str) -> u64 {
-    let parts: Vec<u64> = s
-        .trim()
-        .split(':')
-        .filter_map(|p| p.parse::<u64>().ok())
-        .collect();
-    match parts.as_slice() {
-        [m, sec] => m * 60 + sec,
-        [h, m, sec] => h * 3600 + m * 60 + sec,
-        [sec] => *sec,
+    let t = s.trim();
+    if t.is_empty() { return 0; }
+    let (mut parts, mut n) = ([0u64; 3], 0usize);
+    for seg in t.split(':') {
+        if n >= 3 { return 0; }
+        let Ok(v) = seg.trim().parse::<u64>() else { return 0 };
+        parts[n] = v;
+        n += 1;
+    }
+    match n {
+        1 => parts[0],
+        2 => parts[0].saturating_mul(60).saturating_add(parts[1]),
+        3 => parts[0].saturating_mul(3600).saturating_add(parts[1].saturating_mul(60)).saturating_add(parts[2]),
         _ => 0,
     }
 }
 
-/// Extracts BV id from either a raw BV string or a full bilibili.com video URL.
 pub fn extract_bvid(input: &str) -> Option<String> {
-    let bytes = input.as_bytes();
-    for i in 0..bytes.len() {
-        if i + 12 <= bytes.len() && &bytes[i..i + 2] == b"BV" {
-            let candidate = &input[i..i + 12];
-            if candidate.chars().all(|c| c.is_ascii_alphanumeric()) {
-                return Some(candidate.to_string());
-            }
+    let b = input.as_bytes();
+    if b.len() < 12 { return None; }
+    for i in 0..=b.len() - 12 {
+        if &b[i..i + 2] == b"BV" && b[i + 2..i + 12].iter().all(u8::is_ascii_alphanumeric) {
+            return Some(input[i..i + 12].to_string());
         }
     }
     None
 }
 
-fn quality_rank(id: u32, bandwidth: u64) -> u64 {
-    let tier = match id {
-        30251 => 4,
-        30280 => 3,
-        30232 => 2,
-        30216 => 1,
-        _ => 0,
-    };
-    (tier << 40) | (bandwidth & ((1u64 << 40) - 1))
+fn quality_rank(id: u32, bw: u64) -> u64 {
+    let tier = match id { 30251 => 4, 30280 => 3, 30232 => 2, 30216 => 1, _ => 0 };
+    (tier << 40) | (bw & ((1u64 << 40) - 1))
 }
 
-fn to_candidate(s: DashStream) -> AudioStreamCandidate {
-    let label = match s.id {
-        30251 => "Hi-Res FLAC".to_string(),
-        30280 => "192K AAC".to_string(),
-        30232 => "132K AAC".to_string(),
-        30216 => "64K AAC".to_string(),
-        other => format!("ID-{other}"),
-    };
-    let base_url = s
-        .base_url_camel
-        .or(s.base_url_snake)
-        .unwrap_or_default();
-    let backup_urls = s
-        .backup_url_camel
-        .or(s.backup_url_snake)
-        .unwrap_or_default();
-    let mime_type = s
-        .mime_type_camel
-        .or(s.mime_type_snake)
-        .unwrap_or_default();
-    AudioStreamCandidate {
-        id: s.id,
-        quality_label: label,
-        codec: s.codecs,
-        mime_type,
-        bandwidth: s.bandwidth,
-        base_url,
-        backup_urls,
+fn extract_key_from_url(raw: &str) -> String { raw.rsplit('/').next().unwrap_or("").split('.').next().unwrap_or("").to_string() }
+fn now_unix_secs_str() -> String { SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs().to_string() }
+
+fn push_wbi_encoded(out: &mut Vec<u8>, s: &str, filter_forbidden: bool) {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    for &b in s.as_bytes() {
+        if filter_forbidden && matches!(b, b'!' | b'\'' | b'(' | b')' | b'*') { continue; }
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') { out.push(b); }
+        else { out.extend_from_slice(&[b'%', HEX[(b >> 4) as usize], HEX[(b & 0x0F) as usize]]); }
     }
 }
 
-fn extract_key_from_url(raw: &str) -> String {
-    let file = raw.rsplit('/').next().unwrap_or("");
-    file.split('.').next().unwrap_or("").to_string()
-}
-
-pub fn sign_wbi_params(params: BTreeMap<String, String>, keys: &WbiKeys) -> String {
-    let wts = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs()
-        .to_string();
-    sign_wbi_params_with_ts(params, keys, &wts)
-}
-
-pub fn sign_wbi_params_with_ts(
-    mut params: BTreeMap<String, String>,
-    keys: &WbiKeys,
-    wts: &str,
-) -> String {
-    params.insert("wts".to_string(), wts.to_string());
-    let mut serializer = url::form_urlencoded::Serializer::new(String::new());
-    for (k, v) in &params {
-        let filtered: String = v
-            .chars()
-            .filter(|c| !matches!(c, '!' | '\'' | '(' | ')' | '*'))
-            .collect();
-        serializer.append_pair(k, &filtered);
+fn sign_wbi_sorted(sorted: &[(&str, &str)], mixin: &str, wts: &str) -> String {
+    let mut out = Vec::<u8>::with_capacity(sorted.len() * 24 + 64);
+    let mut wrote_wts = false;
+    let write_kv = |buf: &mut Vec<u8>, k: &str, v: &str| {
+        if !buf.is_empty() { buf.push(b'&'); }
+        push_wbi_encoded(buf, k, false);
+        buf.push(b'=');
+        push_wbi_encoded(buf, v, true);
+    };
+    for &(k, v) in sorted {
+        if !wrote_wts && k >= "wts" {
+            write_kv(&mut out, "wts", wts);
+            wrote_wts = true;
+            if k == "wts" { continue; }
+        }
+        write_kv(&mut out, k, v);
     }
-    let query = serializer.finish().replace('+', "%20");
-    let mixin = keys.mixin_key();
+    if !wrote_wts { write_kv(&mut out, "wts", wts); }
     let mut hasher = Md5::new();
-    hasher.update(format!("{query}{mixin}").as_bytes());
-    let w_rid = format!("{:x}", hasher.finalize());
-    format!("{query}&w_rid={w_rid}")
+    hasher.update(&out);
+    hasher.update(mixin.as_bytes());
+    const HEX_LO: &[u8; 16] = b"0123456789abcdef";
+    out.extend_from_slice(b"&w_rid=");
+    for b in hasher.finalize() { out.push(HEX_LO[(b >> 4) as usize]); out.push(HEX_LO[(b & 0x0F) as usize]); }
+    // Safety: all bytes pushed are strictly ASCII (unreserved, '%', hex, '=', '&')
+    unsafe { String::from_utf8_unchecked(out) }
 }
 
-#[derive(Debug, Deserialize)]
-struct PlayerV2Data {
-    #[serde(default)]
-    subtitle: Option<PlayerV2SubtitleWrap>,
+pub fn sign_wbi_params(params: BTreeMap<String, String>, keys: &WbiKeys) -> String { sign_wbi_params_with_ts(params, keys, &now_unix_secs_str()) }
+pub fn sign_wbi_params_with_ts(params: BTreeMap<String, String>, keys: &WbiKeys, wts: &str) -> String {
+    let pairs: Vec<(&str, &str)> = params.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    sign_wbi_sorted(&pairs, &keys.mixin_key(), wts)
 }
 
-#[derive(Debug, Deserialize)]
-struct PlayerV2SubtitleWrap {
-    #[serde(default)]
-    subtitles: Vec<PlayerV2SubtitleMeta>,
-}
-
-#[derive(Debug, Deserialize)]
-struct PlayerV2SubtitleMeta {
-    #[serde(default)]
-    lan: String,
-    #[serde(default)]
-    lan_doc: String,
-    #[serde(default)]
-    subtitle_url: String,
-    #[serde(default)]
-    ai_type: i32,
-}
-
-#[derive(Debug, Deserialize)]
-struct BiliSubtitleJson {
-    #[serde(default)]
-    body: Vec<BiliSubtitleLine>,
-}
-
-#[derive(Debug, Deserialize)]
-struct BiliSubtitleLine {
-    #[serde(default)]
-    from: f64,
-    #[serde(default)]
-    to: f64,
-    #[serde(default)]
-    content: String,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct LrclibItem {
-    #[serde(default)]
-    track_name: Option<String>,
-    #[serde(default)]
-    artist_name: Option<String>,
-    #[serde(default)]
-    duration: Option<f64>,
-    #[serde(default)]
-    synced_lyrics: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
-struct NeteaseSearchResp {
-    #[serde(default)]
-    result: Option<NeteaseSearchResult>,
-}
-
-#[derive(Debug, Deserialize)]
-struct NeteaseSearchResult {
-    #[serde(default)]
-    songs: Vec<NeteaseSongItem>,
-}
-
-#[derive(Debug, Deserialize)]
-struct NeteaseSongItem {
-    id: u64,
-    #[serde(default)]
-    name: String,
-    #[serde(default)]
-    duration: u64,
-    #[serde(default)]
-    artists: Vec<NeteaseArtist>,
-}
-
-#[derive(Debug, Deserialize)]
-struct NeteaseArtist {
-    #[serde(default)]
-    name: String,
-}
-
-#[derive(Debug, Deserialize)]
-struct NeteaseLyricResp {
-    #[serde(default)]
-    lrc: Option<NeteaseLrcBody>,
-}
-
-#[derive(Debug, Deserialize)]
-struct NeteaseLrcBody {
-    #[serde(default)]
-    lyric: String,
-}
-
-fn subtitle_priority_rank(m: &PlayerV2SubtitleMeta) -> (u8, u8) {
-    let lan = m.lan.to_lowercase();
-    let is_ai = lan.starts_with("ai-") || m.ai_type != 0;
-    let is_zh = lan.starts_with("zh") || lan.contains("-zh") || m.lan_doc.contains("中文");
+fn subtitle_priority_rank(lan: &str, lan_doc: &str, ai_type: i32) -> (u8, u8) {
+    let l = lan.to_lowercase();
+    let is_ai = l.starts_with("ai-") || ai_type != 0;
+    let is_zh = l.starts_with("zh") || l.contains("-zh") || lan_doc.contains("中文");
     match (is_ai, is_zh) {
-        (false, true) => (0, if lan == "zh-cn" || lan == "zh-hans" { 0 } else { 1 }),
+        (false, true) => (0, if l == "zh-cn" || l == "zh-hans" { 0 } else { 1 }),
         (false, false) => (1, 0),
         (true, true) => (2, 0),
         (true, false) => (3, 0),
     }
 }
 
-fn strip_page_suffix_and_index(raw: &str) -> String {
-    let mut s = raw.trim().to_string();
-    // Strip trailing "(P12)" or "（P12）"
-    for (open, close) in [("(", ")"), ("（", "）")] {
-        if let Some(pos) = s.rfind(open) {
-            if s.ends_with(close) {
-                let inner = &s[pos + open.len()..s.len() - close.len()];
-                if inner.trim().to_lowercase().starts_with('p')
-                    && inner.trim()[1..].chars().all(|c| c.is_ascii_digit())
-                {
-                    s = s[..pos].trim().to_string();
+pub fn strip_page_suffix_and_index(raw: &str) -> String {
+    let mut s = raw.trim();
+    loop {
+        let mut changed = false;
+        for (o, c) in [("(", ")"), ("（", "）")] {
+            if let Some(bc) = s.strip_suffix(c) {
+                if let Some(pos) = bc.rfind(o) {
+                    let inner = bc[pos + o.len()..].trim();
+                    if inner.strip_prefix(['p', 'P']).is_some_and(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit())) {
+                        s = bc[..pos].trim();
+                        changed = true;
+                    }
                 }
             }
         }
+        if !changed { break; }
     }
-    // Strip leading track numbering like "01 - ", "P2.", "EP03 "
-    let lower = s.to_lowercase();
-    for prefix in ["ep", "p"] {
-        if let Some(after) = lower.strip_prefix(prefix) {
-            let digits = after.chars().take_while(|c| c.is_ascii_digit()).count();
-            if (1..=3).contains(&digits) {
-                let rest = s[prefix.len() + digits..]
-                    .trim_start_matches(|c: char| matches!(c, ':' | '：' | '.' | '、' | '-' | '–' | '—' | '_' | ' '));
-                if !rest.is_empty() {
-                    return rest.trim().to_string();
-                }
+    for pfx in ["ep", "p"] {
+        let n = pfx.len();
+        if s.len() >= n && s.is_char_boundary(n) && s[..n].eq_ignore_ascii_case(pfx) {
+            let a = &s[n..];
+            let d = a.bytes().take_while(u8::is_ascii_digit).count();
+            if (1..=3).contains(&d) {
+                let r = a[d..].trim_start_matches(|c: char| matches!(c, ':' | '：' | '.' | '、' | '-' | '–' | '—' | '_' | ' ')).trim();
+                if !r.is_empty() { return r.to_string(); }
             }
         }
     }
-    let digits = s.chars().take_while(|c| c.is_ascii_digit()).count();
-    if (1..=3).contains(&digits) {
-        let rest = &s[digits..];
-        let trim_r = rest.trim_start();
-        if let Some(after_sep) = rest
-            .strip_prefix('.')
-            .or_else(|| rest.strip_prefix('、'))
-            .or_else(|| rest.strip_prefix('_'))
-            .or_else(|| trim_r.strip_prefix('-'))
-            .or_else(|| trim_r.strip_prefix('–'))
-            .or_else(|| trim_r.strip_prefix('—'))
-        {
-            if !after_sep.trim().is_empty() {
-                return after_sep.trim().to_string();
-            }
+    let d = s.bytes().take_while(u8::is_ascii_digit).count();
+    if (1..=3).contains(&d) {
+        let (rest, tr) = (&s[d..], s[d..].trim_start());
+        if let Some(a) = ['.', '、', '_'].into_iter().find_map(|c| rest.strip_prefix(c)).or_else(|| ['-', '–', '—'].into_iter().find_map(|c| tr.strip_prefix(c))) {
+            if !a.trim().is_empty() { return a.trim().to_string(); }
         }
     }
-    s
+    s.to_string()
 }
 
-fn extract_song_and_artist_hint(
-    video_title: &str,
-    title_hint: &str,
-    part_hint: &str,
-    artist_hint: &str,
-) -> (String, String) {
-    let hint_clean = strip_page_suffix_and_index(title_hint);
-    let part_clean = strip_page_suffix_and_index(part_hint);
-    let video_core = extract_core_song_title(&strip_page_suffix_and_index(video_title));
-
-    let chosen_raw = if !hint_clean.is_empty() && hint_clean != video_title.trim() {
-        hint_clean
-    } else if !part_clean.is_empty() && part_clean != video_title.trim() {
-        part_clean
-    } else {
-        video_title.trim().to_string()
-    };
-
-    let mut song = extract_core_song_title(&chosen_raw);
-    let mut artist = if artist_hint.trim().chars().all(|c| c.is_ascii_digit()) {
-        String::new()
-    } else {
-        artist_hint.trim().to_string()
-    };
-
-    // If extracted song still contains "Artist - Song" (and no explicit artist), split cleanly
-    if let Some((left, right)) = song.split_once(" - ") {
-        let l = left.trim();
-        let r = right.trim();
+fn extract_song_and_artist_hint(video_title: &str, title_hint: &str, part_hint: &str, artist_hint: &str) -> (String, String) {
+    let (hc, pc) = (strip_page_suffix_and_index(title_hint), strip_page_suffix_and_index(part_hint));
+    let vcore = extract_core_song_title(&strip_page_suffix_and_index(video_title));
+    let chosen = if !hc.is_empty() && hc != video_title.trim() { hc } else if !pc.is_empty() && pc != video_title.trim() { pc } else { video_title.trim().to_string() };
+    let mut song = extract_core_song_title(&chosen);
+    let at = artist_hint.trim();
+    let mut artist = if at.len() >= 6 && at.bytes().all(|b| b.is_ascii_digit()) { String::new() } else { at.to_string() };
+    if let Some((l, r)) = song.split_once(" - ") {
+        let (l, r) = (l.trim(), r.trim());
         if !l.is_empty() && !r.is_empty() {
-            if artist.is_empty() || normalize_match_key(&artist) == normalize_match_key(l) {
-                artist = l.to_string();
-                song = r.to_string();
-            } else if normalize_match_key(&artist) == normalize_match_key(r) {
-                song = l.to_string();
-            }
+            let ka = normalize_match_key(&artist);
+            if artist.is_empty() || ka == normalize_match_key(l) { artist = l.into(); song = r.into(); }
+            else if ka == normalize_match_key(r) { song = l.into(); }
         }
     }
-
-    if song.is_empty() {
-        song = video_core;
-    }
-    (song, artist)
+    (if song.is_empty() { vcore } else { song }, artist)
 }
 
 fn is_strict_instrumental(song: &str, part_hint: &str, video_title: &str) -> bool {
-    let song_lc = format!("{} {}", song, part_hint).to_lowercase();
-    let strict_song_kw = [
-        "纯音乐", "伴奏", "instrumental", "off vocal", "无人声",
-        "钢琴曲", "吉他曲", "大笛", "纯享伴奏", "karaoke",
-    ];
-    if strict_song_kw.iter().any(|k| song_lc.contains(k)) {
-        return true;
+    let s = format!("{song} {part_hint}").to_lowercase();
+    const SK: &[&str] = &["纯音乐", "伴奏", "instrumental", "off vocal", "无人声", "钢琴曲", "吉他曲", "大笛", "纯享伴奏", "karaoke"];
+    SK.iter().any(|k| s.contains(k)) || {
+        let v = video_title.to_lowercase();
+        ["纯音乐合集", "纯享伴奏", "off vocal", "bgm合集"].iter().any(|k| v.contains(k))
     }
-    let vid_lc = video_title.to_lowercase();
-    ["纯音乐合集", "纯享伴奏", "off vocal", "bgm合集"]
-        .iter()
-        .any(|k| vid_lc.contains(k))
 }
 
 fn normalize_match_key(raw: &str) -> String {
-    let stripped = strip_paren_suffix(&strip_page_suffix_and_index(raw));
-    stripped
-        .chars()
+    strip_paren_suffix(&strip_page_suffix_and_index(raw)).chars()
         .filter(|c| !c.is_whitespace() && !matches!(c, '-' | '–' | '—' | '_' | '·' | '\'' | '"' | '《' | '》' | '「' | '」' | ',' | '.' | '!' | '?' | '，' | '。' | '！' | '？' | ':' | '：' | '/' | '｜' | '|'))
-        .flat_map(|c| c.to_lowercase())
-        .collect()
+        .flat_map(char::to_lowercase).collect()
 }
 
 fn char_dice_similarity(a: &str, b: &str) -> f64 {
-    let ca: Vec<char> = a.chars().collect();
-    let cb: Vec<char> = b.chars().collect();
-    if ca.is_empty() || cb.is_empty() {
-        return 0.0;
-    }
-    if ca.len() == 1 || cb.len() == 1 {
-        return if ca == cb { 1.0 } else { 0.0 };
-    }
-    let mut bigrams_a: Vec<(char, char)> = ca.windows(2).map(|w| (w[0], w[1])).collect();
-    let bigrams_b: Vec<(char, char)> = cb.windows(2).map(|w| (w[0], w[1])).collect();
-    let total = bigrams_a.len() + bigrams_b.len();
-    let mut overlap = 0usize;
-    for bg in &bigrams_b {
-        if let Some(pos) = bigrams_a.iter().position(|x| x == bg) {
-            overlap += 1;
-            bigrams_a.swap_remove(pos);
+    let (ca, cb): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
+    if ca.is_empty() || cb.is_empty() { return 0.0; }
+    if ca.len() == 1 || cb.len() == 1 { return if ca == cb { 1.0 } else { 0.0 }; }
+    let mut ba: Vec<_> = ca.windows(2).map(|w| (w[0], w[1])).collect();
+    let mut bb: Vec<_> = cb.windows(2).map(|w| (w[0], w[1])).collect();
+    ba.sort_unstable(); bb.sort_unstable();
+    let (mut i, mut j, mut ov) = (0, 0, 0usize);
+    while i < ba.len() && j < bb.len() {
+        match ba[i].cmp(&bb[j]) {
+            std::cmp::Ordering::Equal => { ov += 1; i += 1; j += 1; }
+            std::cmp::Ordering::Less => i += 1,
+            std::cmp::Ordering::Greater => j += 1,
         }
     }
-    (2.0 * overlap as f64) / (total as f64)
+    (2.0 * ov as f64) / ((ba.len() + bb.len()) as f64)
 }
 
-fn score_title_and_duration_only(
-    target_title: &str,
-    cand_title: &str,
-    target_duration: u64,
-    cand_dur_sec: f64,
-) -> Option<i32> {
-    let kt = normalize_match_key(target_title);
-    let kc = normalize_match_key(cand_title);
-    if kt.is_empty() || kc.is_empty() {
-        return None;
-    }
-
-    let title_score = if kt == kc {
-        100
-    } else if kc.contains(&kt) || kt.contains(&kc) {
-        let min_len = kt.chars().count().min(kc.chars().count());
-        let max_len = kt.chars().count().max(kc.chars().count());
-        let ratio = (min_len as f64) / (max_len.max(1) as f64);
-        if ratio >= 0.55 || (min_len >= 3 && ratio >= 0.45) {
-            72
-        } else {
-            return None;
-        }
+fn score_keys_and_duration(kt: &str, kc: &str, target_dur: u64, cand_dur: f64) -> Option<i32> {
+    if kt.is_empty() || kc.is_empty() { return None; }
+    let title_score = if kt == kc { 100 }
+    else if kc.contains(kt) || kt.contains(kc) {
+        let (lt, lc) = (kt.chars().count(), kc.chars().count());
+        let (mn, mx) = (lt.min(lc), lt.max(lc).max(1));
+        let ratio = mn as f64 / mx as f64;
+        if ratio >= 0.55 || (mn >= 3 && ratio >= 0.45) { 72 } else { return None }
     } else {
-        let dice = char_dice_similarity(&kt, &kc);
-        if dice >= 0.62 {
-            (dice * 80.0).round() as i32
-        } else {
-            return None;
-        }
+        let dice = char_dice_similarity(kt, kc);
+        if dice >= 0.62 { (dice * 80.0).round() as i32 } else { return None }
     };
-
     let mut dur_bonus = 0;
-    if target_duration > 0 && cand_dur_sec > 5.0 {
-        let diff = (cand_dur_sec - target_duration as f64).abs();
-        if (45..=600).contains(&target_duration) && diff > 75.0 {
-            return None;
-        }
-        dur_bonus = if diff <= 4.0 {
-            30
-        } else if diff <= 12.0 {
-            20
-        } else if diff <= 25.0 {
-            8
-        } else if diff > 55.0 {
-            -20
-        } else {
-            0
-        };
+    if target_dur > 0 && cand_dur.is_finite() && cand_dur > 5.0 {
+        let diff = (cand_dur - target_dur as f64).abs();
+        if (45..=600).contains(&target_dur) && diff > 75.0 { return None; }
+        dur_bonus = if diff <= 4.0 { 30 } else if diff <= 12.0 { 20 } else if diff <= 25.0 { 8 } else if diff > 55.0 { -20 } else { 0 };
     }
-
     Some(title_score + dur_bonus)
 }
 
-fn score_lyric_candidate(
-    target_title: &str,
-    target_artist: &str,
-    target_duration: u64,
-    cand_title: &str,
-    cand_artist: &str,
-    cand_dur_sec: f64,
-    parsed: &[LyricLineItem],
-) -> Option<i32> {
-    // Require at least 3 meaningful non-credit lines
-    let meaningful = parsed
-        .iter()
-        .filter(|l| {
-            let t = l.text.trim();
-            !t.is_empty()
-                && !t.contains("纯音乐，请欣赏")
-                && !t.contains("没有填词")
-                && !t.starts_with("作词")
-                && !t.starts_with("作曲")
-                && !t.starts_with("编曲")
-        })
-        .count();
-    if meaningful < 3 || parsed.len() < 3 {
-        return None;
+fn finish_lyric_score(base: i32, ka_t: &str, cand_artist: &str, parsed: &[LyricLineItem]) -> Option<i32> {
+    let meaningful = parsed.iter().filter(|l| {
+        let t = l.text.trim();
+        !t.is_empty() && !t.contains("纯音乐，请欣赏") && !t.contains("没有填词")
+            && !t.starts_with("作词") && !t.starts_with("作曲") && !t.starts_with("编曲")
+    }).count();
+    if meaningful < 3 || parsed.len() < 3 { return None; }
+    let mut score = base;
+    if !ka_t.is_empty() {
+        let ka_c = normalize_match_key(cand_artist);
+        if !ka_c.is_empty() && (ka_t == ka_c || ka_t.contains(&ka_c) || ka_c.contains(ka_t)) { score += 25; }
     }
-
-    let mut score =
-        score_title_and_duration_only(target_title, cand_title, target_duration, cand_dur_sec)?;
-
-    let ka_t = normalize_match_key(target_artist);
-    let ka_c = normalize_match_key(cand_artist);
-    if !ka_t.is_empty() && !ka_c.is_empty() {
-        if ka_t == ka_c || ka_t.contains(&ka_c) || ka_c.contains(&ka_t) {
-            score += 25;
-        }
-    }
-
-    if score >= 55 {
-        Some(score)
-    } else {
-        None
-    }
+    (score >= 55).then_some(score)
 }
 
-fn extract_core_song_title(raw: &str) -> String {
+pub fn extract_core_song_title(raw: &str) -> String {
     let s = raw.trim();
-    if let (Some(l), Some(r)) = (s.find('「'), s.find('」')) {
-        if r > l + 3 {
-            let inner = &s[l + '「'.len_utf8()..r];
-            return strip_paren_suffix(inner);
+    for (o, c) in [('「', '」'), ('《', '》')] {
+        if let Some(l) = s.find(o) {
+            let st = l + o.len_utf8();
+            if let Some(r) = s[st..].find(c).filter(|&r| r > 0) { return strip_paren_suffix(&s[st..st + r]); }
         }
     }
-    if let (Some(l), Some(r)) = (s.find('《'), s.find('》')) {
-        if r > l + 3 {
-            let inner = &s[l + '《'.len_utf8()..r];
-            return strip_paren_suffix(inner);
-        }
-    }
-    let first_seg = s.split('|').next().unwrap_or(s).trim();
-    strip_paren_suffix(first_seg)
+    strip_paren_suffix(s.split('|').next().unwrap_or(s).trim())
 }
 
 fn strip_paren_suffix(s: &str) -> String {
     let mut out = s.to_string();
-    for (open, close) in [('（', '）'), ('(', ')'), ('【', '】'), ('[', ']')] {
-        while let (Some(l), Some(r)) = (out.find(open), out.find(close)) {
-            if r > l {
-                out = format!("{}{}", &out[..l], &out[r + close.len_utf8()..]);
-            } else {
-                break;
-            }
+    for (o, c) in [('（', '）'), ('(', ')'), ('【', '】'), ('[', ']')] {
+        while let Some(l) = out.find(o) {
+            let st = l + o.len_utf8();
+            let Some(r) = out[st..].find(c) else { break };
+            out.replace_range(l..st + r + c.len_utf8(), "");
         }
     }
     out.trim().to_string()
 }
 
-pub fn parse_lrc_lines(lrc: &str, total_dur: f64) -> Vec<LyricLineItem> {
-    let mut offset_sec = 0.0f64;
-    let mut raw_items: Vec<(f64, String)> = Vec::new();
+fn parse_lrc_timestamp(tag: &str) -> Option<f64> {
+    let mut parts = tag.split(':');
+    let (a, b, c) = (parts.next()?.trim(), parts.next()?.trim(), parts.next().map(str::trim));
+    if parts.next().is_some() { return None; }
+    let (p0, p1) = (a.parse::<f64>().ok()?, b.parse::<f64>().ok()?);
+    if !p0.is_finite() || !p1.is_finite() || p0 < 0.0 || p1 < 0.0 { return None; }
+    let secs = match c {
+        None => p0 * 60.0 + p1,
+        Some(cs) if !cs.contains('.') && cs.len() <= 2 && b.len() <= 2 && !b.contains('.') => {
+            let ss = format!("{b}.{cs}").parse::<f64>().ok()?;
+            if !ss.is_finite() || ss < 0.0 { return None; }
+            p0 * 60.0 + ss
+        }
+        Some(cs) => {
+            let p2 = cs.parse::<f64>().ok()?;
+            if !p2.is_finite() || p2 < 0.0 { return None; }
+            p0 * 3600.0 + p1 * 60.0 + p2
+        }
+    };
+    secs.is_finite().then_some(secs)
+}
 
+pub fn parse_lrc_lines(lrc: &str, total_dur: f64) -> Vec<LyricLineItem> {
+    let safe_dur = if total_dur.is_finite() && total_dur >= 0.0 { total_dur } else { 0.0 };
+    let (mut offset_sec, mut raw_items, mut ts) = (0.0f64, Vec::<(f64, String)>::new(), Vec::with_capacity(4));
     for line in lrc.lines() {
         let mut rest = line.trim();
-        if rest.is_empty() {
+        if rest.is_empty() { continue; }
+        if rest.len() > 9 && rest.as_bytes()[..8].eq_ignore_ascii_case(b"[offset:") && rest.ends_with(']') {
+            if let Ok(ms) = rest[8..rest.len() - 1].trim().parse::<f64>() { if ms.is_finite() { offset_sec = ms / 1000.0; } }
             continue;
         }
-        // Check [offset:...] metadata tag
-        if rest.starts_with("[offset:") && rest.ends_with(']') {
-            if let Ok(ms) = rest[8..rest.len() - 1].trim().parse::<f64>() {
-                offset_sec = ms / 1000.0;
-            }
-            continue;
-        }
-
-        // Collect all leading [mm:ss(.ff)] timestamps on the line
-        let mut timestamps = Vec::new();
+        ts.clear();
         while rest.starts_with('[') {
-            let Some(close_idx) = rest.find(']') else {
-                break;
-            };
-            let tag = &rest[1..close_idx];
-            if let Some((mm_str, ss_str)) = tag.split_once(':') {
-                if let (Ok(mm), Ok(ss)) = (
-                    mm_str.trim().parse::<f64>(),
-                    ss_str.trim().replace(':', ".").parse::<f64>(),
-                ) {
-                    timestamps.push((mm * 60.0 + ss + offset_sec).max(0.0));
-                    rest = rest[close_idx + 1..].trim_start();
-                    continue;
-                }
+            let Some(ci) = rest.find(']') else { break };
+            if let Some(t) = parse_lrc_timestamp(&rest[1..ci]) {
+                let adj = t + offset_sec;
+                if adj.is_finite() { ts.push(adj.max(0.0)); }
+                rest = rest[ci + 1..].trim_start();
+                continue;
             }
             break;
         }
-
         let text = rest.trim();
-        if text.is_empty() || timestamps.is_empty() {
-            continue;
-        }
-        for t in timestamps {
-            raw_items.push((t, text.to_string()));
-        }
+        if text.is_empty() || ts.is_empty() { continue; }
+        for &t in &ts { raw_items.push((t, text.to_string())); }
     }
-
-    raw_items.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
-    let len = raw_items.len();
-    let mut out = Vec::with_capacity(len);
-    for idx in 0..len {
-        let (t, ref text) = raw_items[idx];
-        let next_t = if idx + 1 < len {
-            raw_items[idx + 1].0
-        } else {
-            total_dur.max(t + 5.0)
-        };
-        let end_sec = if idx + 1 < len {
-            next_t.max(t + 0.5).min(t + 15.0)
-        } else {
-            total_dur.max(t + 5.0)
-        };
-        out.push(LyricLineItem {
-            time_sec: t,
-            end_sec,
-            text: text.clone(),
-            sub_text: None,
-            kind: "lrc".to_string(),
-        });
+    raw_items.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut out = Vec::with_capacity(raw_items.len());
+    let mut iter = raw_items.into_iter().peekable();
+    while let Some((t, text)) = iter.next() {
+        let end_sec = match iter.peek() { Some((nt, _)) => nt.max(t + 0.5).min(t + 15.0), None => safe_dur.max(t + 5.0) };
+        out.push(LyricLineItem { time_sec: t, end_sec, text, sub_text: None, kind: "lrc".into() });
     }
     out
 }
 
-fn decode_xml_entities(s: &str) -> String {
-    let decoded = s
-        .replace("&amp;", "&")
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&quot;", "\"")
-        .replace("&apos;", "'")
-        .replace("&#39;", "'")
-        .replace("&nbsp;", " ");
-    strip_search_highlight(&decoded)
-}
+fn try_decomp<R: Read>(mut r: R) -> Option<String> { let mut s = String::new(); (r.read_to_string(&mut s).is_ok() && !s.is_empty()).then_some(s) }
 
 fn decode_danmaku_bytes(bytes: &[u8]) -> String {
-    use std::io::Read;
-    if bytes.starts_with(b"<?xml") || bytes.starts_with(b"<i>") {
-        return String::from_utf8_lossy(bytes).into_owned();
-    }
-    let mut deflate = flate2::read::DeflateDecoder::new(bytes);
-    let mut out_deflate = String::new();
-    if deflate.read_to_string(&mut out_deflate).is_ok() && !out_deflate.is_empty() {
-        return out_deflate;
-    }
-    let mut zlib = flate2::read::ZlibDecoder::new(bytes);
-    let mut out_zlib = String::new();
-    if zlib.read_to_string(&mut out_zlib).is_ok() && !out_zlib.is_empty() {
-        return out_zlib;
-    }
-    let mut gz = flate2::read::GzDecoder::new(bytes);
-    let mut out_gz = String::new();
-    if gz.read_to_string(&mut out_gz).is_ok() && !out_gz.is_empty() {
-        return out_gz;
-    }
-    String::from_utf8_lossy(bytes).into_owned()
+    if bytes.starts_with(b"<?xml") || bytes.starts_with(b"<i>") { return String::from_utf8_lossy(bytes).into_owned(); }
+    if bytes.starts_with(&[0x1F, 0x8B]) { if let Some(s) = try_decomp(flate2::read::GzDecoder::new(bytes)) { return s; } }
+    if bytes.first() == Some(&0x78) { if let Some(s) = try_decomp(flate2::read::ZlibDecoder::new(bytes)) { return s; } }
+    try_decomp(flate2::read::DeflateDecoder::new(bytes))
+        .or_else(|| try_decomp(flate2::read::ZlibDecoder::new(bytes)))
+        .or_else(|| try_decomp(flate2::read::GzDecoder::new(bytes)))
+        .unwrap_or_else(|| String::from_utf8_lossy(bytes).into_owned())
 }
 
 fn read_proto_varint(buf: &[u8], pos: &mut usize) -> Option<u64> {
-    let mut val = 0u64;
-    let mut shift = 0u32;
+    let (mut val, mut shift) = (0u64, 0u32);
     while *pos < buf.len() && shift < 64 {
         let b = buf[*pos];
         *pos += 1;
+        if shift == 63 && b > 1 { return None; }
         val |= ((b & 0x7F) as u64) << shift;
-        if (b & 0x80) == 0 {
-            return Some(val);
-        }
+        if (b & 0x80) == 0 { return Some(val); }
         shift += 7;
     }
     None
 }
 
-fn skip_proto_field(wire_type: u64, buf: &[u8], pos: &mut usize) -> bool {
-    match wire_type {
+fn skip_proto_field(wt: u64, buf: &[u8], pos: &mut usize) -> bool {
+    match wt {
         0 => read_proto_varint(buf, pos).is_some(),
-        1 => {
-            if *pos + 8 <= buf.len() {
-                *pos += 8;
-                true
-            } else {
-                false
-            }
-        }
-        2 => {
-            let Some(len) = read_proto_varint(buf, pos) else {
-                return false;
-            };
-            let end = (*pos).saturating_add(len as usize);
-            if end <= buf.len() {
-                *pos = end;
-                true
-            } else {
-                false
-            }
-        }
-        5 => {
-            if *pos + 4 <= buf.len() {
-                *pos += 4;
-                true
-            } else {
-                false
-            }
-        }
+        1 => (*pos + 8 <= buf.len()).then(|| *pos += 8).is_some(),
+        2 => read_proto_varint(buf, pos).and_then(|n| usize::try_from(n).ok())
+            .and_then(|len| pos.checked_add(len)).filter(|&e| e <= buf.len()).map(|e| *pos = e).is_some(),
+        5 => (*pos + 4 <= buf.len()).then(|| *pos += 4).is_some(),
         _ => false,
     }
 }
 
-fn parse_danmaku_elem(elem: &[u8]) -> Option<LyricLineItem> {
-    let mut pos = 0usize;
-    let mut progress_ms = 0u64;
-    let mut mode = 1u64;
-    let mut content = String::new();
+fn make_danmaku_item(time_sec: f64, mode: u64, raw_text: &str) -> Option<LyricLineItem> {
+    if mode >= 7 || !time_sec.is_finite() || time_sec < 0.0 { return None; }
+    let clean = clean_entities_and_highlight(raw_text, true);
+    if clean.chars().count() < 2 || clean.len() > 140 { return None; }
+    Some(LyricLineItem { time_sec, end_sec: time_sec + 4.0, text: clean.into_owned(), sub_text: Some("B站弹幕".into()), kind: "danmaku".into() })
+}
 
+fn parse_danmaku_elem(elem: &[u8]) -> Option<LyricLineItem> {
+    let (mut pos, mut progress_ms, mut mode, mut content) = (0usize, 0u64, 1u64, None::<&[u8]>);
     while pos < elem.len() {
         let key = read_proto_varint(elem, &mut pos)?;
-        let field_no = key >> 3;
-        let wire_type = key & 0x07;
-        match (field_no, wire_type) {
+        match (key >> 3, key & 0x07) {
             (2, 0) => progress_ms = read_proto_varint(elem, &mut pos)?,
             (3, 0) => mode = read_proto_varint(elem, &mut pos)?,
             (7, 2) => {
-                let len = read_proto_varint(elem, &mut pos)? as usize;
-                let end = pos.saturating_add(len);
-                if end > elem.len() {
-                    return None;
-                }
-                content = String::from_utf8_lossy(&elem[pos..end]).into_owned();
+                let len = usize::try_from(read_proto_varint(elem, &mut pos)?).ok()?;
+                let end = pos.checked_add(len).filter(|&e| e <= elem.len())?;
+                content = Some(&elem[pos..end]);
                 pos = end;
             }
-            _ => {
-                if !skip_proto_field(wire_type, elem, &mut pos) {
-                    return None;
-                }
-            }
+            (_, wt) => if !skip_proto_field(wt, elem, &mut pos) { return None; },
         }
     }
-
-    // Skip special advanced/scripted danmaku modes (7, 8)
-    if mode >= 7 {
-        return None;
-    }
-    let clean = decode_xml_entities(&content).trim().to_string();
-    if clean.chars().count() < 2 || clean.len() > 140 {
-        return None;
-    }
-    let time_sec = (progress_ms as f64) / 1000.0;
-    Some(LyricLineItem {
-        time_sec,
-        end_sec: time_sec + 4.0,
-        text: clean,
-        sub_text: Some("B站弹幕".to_string()),
-        kind: "danmaku".to_string(),
-    })
+    if mode >= 7 || (progress_ms as i64) < 0 || progress_ms > (i32::MAX as u64) { return None; }
+    let raw = content?;
+    let s = std::str::from_utf8(raw).map(Cow::Borrowed).unwrap_or_else(|_| String::from_utf8_lossy(raw));
+    make_danmaku_item(progress_ms as f64 / 1000.0, mode, &s)
 }
 
-/// Decodes Bilibili `x/v2/dm/web/seg.so` protobuf (`DmSegMobileReply`) into sorted timed danmaku items.
-pub fn parse_danmaku_seg_proto(bytes: &[u8]) -> Vec<LyricLineItem> {
-    let mut out = Vec::new();
+fn parse_danmaku_seg_proto_raw(bytes: &[u8], out: &mut Vec<LyricLineItem>) {
     let mut pos = 0usize;
     while pos < bytes.len() {
-        let Some(key) = read_proto_varint(bytes, &mut pos) else {
-            break;
-        };
-        let field_no = key >> 3;
-        let wire_type = key & 0x07;
-        if field_no == 1 && wire_type == 2 {
-            let Some(len) = read_proto_varint(bytes, &mut pos) else {
-                break;
-            };
-            let end = pos.saturating_add(len as usize);
-            if end > bytes.len() {
-                break;
-            }
-            if let Some(item) = parse_danmaku_elem(&bytes[pos..end]) {
-                out.push(item);
-            }
+        let Some(key) = read_proto_varint(bytes, &mut pos) else { break };
+        if (key >> 3) == 1 && (key & 0x07) == 2 {
+            let Some(end) = read_proto_varint(bytes, &mut pos).and_then(|n| usize::try_from(n).ok()).and_then(|l| pos.checked_add(l)).filter(|&e| e <= bytes.len()) else { break };
+            if let Some(item) = parse_danmaku_elem(&bytes[pos..end]) { out.push(item); }
             pos = end;
-        } else if !skip_proto_field(wire_type, bytes, &mut pos) {
-            break;
-        }
+        } else if !skip_proto_field(key & 0x07, bytes, &mut pos) { break; }
     }
+}
+
+pub fn parse_danmaku_seg_proto(bytes: &[u8]) -> Vec<LyricLineItem> {
+    let mut out = Vec::new();
+    parse_danmaku_seg_proto_raw(bytes, &mut out);
     dedup_and_cap_danmaku(out)
 }
 
 fn dedup_and_cap_danmaku(mut out: Vec<LyricLineItem>) -> Vec<LyricLineItem> {
-    out.sort_by(|a, b| {
-        a.time_sec
-            .partial_cmp(&b.time_sec)
-            .unwrap_or(std::cmp::Ordering::Equal)
-    });
-    let mut deduped: Vec<LyricLineItem> = Vec::with_capacity(out.len().min(220));
+    out.sort_by(|a, b| a.time_sec.total_cmp(&b.time_sec));
+    let mut deduped = Vec::with_capacity(out.len().min(220));
     for item in out {
-        if deduped
-            .iter()
-            .rev()
-            .take(8)
-            .any(|prev| prev.text == item.text && (item.time_sec - prev.time_sec).abs() < 4.0)
-        {
-            continue;
-        }
+        if deduped.iter().rev().take(8).any(|p: &LyricLineItem| p.text == item.text && (item.time_sec - p.time_sec).abs() < 4.0) { continue; }
         deduped.push(item);
-        if deduped.len() >= 220 {
-            break;
-        }
+        if deduped.len() >= 220 { break; }
     }
     deduped
 }
 
-pub fn parse_danmaku_xml(xml: &str) -> Vec<LyricLineItem> {
-    let mut out = Vec::new();
-    let mut rest = xml;
-    while let Some(d_start) = rest.find("<d p=\"") {
-        let after_p = &rest[d_start + 6..];
-        let Some(p_end) = after_p.find('"') else {
-            break;
-        };
-        let p_attr = &after_p[..p_end];
-        let after_quote = &after_p[p_end + 1..];
-        let Some(gt_idx) = after_quote.find('>') else {
-            break;
-        };
-        let content_start = &after_quote[gt_idx + 1..];
-        let Some(close_d) = content_start.find("</d>") else {
-            break;
-        };
-        let raw_text = &content_start[..close_d];
-        rest = &content_start[close_d + 4..];
-
-        let time_sec = p_attr
-            .split(',')
-            .next()
-            .and_then(|s| s.parse::<f64>().ok())
-            .unwrap_or(0.0);
-        let text = decode_xml_entities(raw_text).trim().to_string();
-        if text.chars().count() < 2 || text.len() > 140 {
-            continue;
-        }
-        out.push(LyricLineItem {
-            time_sec,
-            end_sec: time_sec + 4.0,
-            text,
-            sub_text: Some("B站弹幕".to_string()),
-            kind: "danmaku".to_string(),
-        });
+#[inline]
+fn fast_parse_nonneg_f64(s: &str) -> Option<f64> {
+    let b = s.as_bytes();
+    if b.is_empty() { return None; }
+    let (mut int_part, mut i) = (0u64, 0usize);
+    let mut has_digit = false;
+    while i < b.len() && b[i].is_ascii_digit() {
+        has_digit = true;
+        int_part = int_part.checked_mul(10)?.checked_add((b[i] - b'0') as u64)?;
+        i += 1;
     }
-    dedup_and_cap_danmaku(out)
+    if i == b.len() { return has_digit.then_some(int_part as f64); }
+    if b[i] != b'.' { return s.parse::<f64>().ok().filter(|v| v.is_finite() && *v >= 0.0); }
+    i += 1;
+    let (mut frac, mut scale) = (0u64, 1.0f64);
+    while i < b.len() && b[i].is_ascii_digit() {
+        has_digit = true;
+        if scale < 1e15 {
+            frac = frac * 10 + (b[i] - b'0') as u64;
+            scale *= 10.0;
+        }
+        i += 1;
+    }
+    if i != b.len() || !has_digit { return s.parse::<f64>().ok().filter(|v| v.is_finite() && *v >= 0.0); }
+    Some(int_part as f64 + frac as f64 / scale)
+}
+
+pub fn parse_danmaku_xml(xml: &str) -> Vec<LyricLineItem> {
+    let mut raw: Vec<(f64, &str)> = Vec::new();
+    let bytes = xml.as_bytes();
+    let mut pos = 0usize;
+    let mut already_sorted = true;
+    let mut prev_t = -1.0f64;
+
+    while let Some(rel) = xml[pos..].find("<d p=\"") {
+        let p_start = pos + rel + 6;
+        let Some(p_rel) = bytes[p_start..].iter().position(|&b| b == b'"') else { break };
+        let p_attr = &xml[p_start..p_start + p_rel];
+        let q_after = p_start + p_rel + 1;
+        let Some(gt_rel) = bytes[q_after..].iter().position(|&b| b == b'>') else { break };
+        let c_start = q_after + gt_rel + 1;
+        let Some(close_rel) = xml[c_start..].find("</d>") else { break };
+        let raw_text = &xml[c_start..c_start + close_rel];
+        pos = c_start + close_rel + 4;
+
+        let mut p_it = p_attr.split(',');
+        let Some(t) = p_it.next().and_then(fast_parse_nonneg_f64) else { continue };
+        let mode = p_it.next().and_then(|s| s.parse::<u64>().ok()).unwrap_or(1);
+        if mode >= 7 || raw_text.trim().is_empty() { continue; }
+        if t < prev_t { already_sorted = false; }
+        prev_t = t;
+        raw.push((t, raw_text));
+    }
+    if !already_sorted { raw.sort_by(|a, b| a.0.total_cmp(&b.0)); }
+    let mut deduped = Vec::with_capacity(raw.len().min(220));
+    for (t, raw_text) in raw {
+        let Some(item) = make_danmaku_item(t, 1, raw_text) else { continue };
+        if deduped.iter().rev().take(8).any(|p: &LyricLineItem| p.text == item.text && (item.time_sec - p.time_sec).abs() < 4.0) { continue; }
+        deduped.push(item);
+        if deduped.len() >= 220 { break; }
+    }
+    deduped
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn score_lyric_candidate(tt: &str, ta: &str, td: u64, ct: &str, ca: &str, cd: f64, parsed: &[LyricLineItem]) -> Option<i32> {
+        let base = score_keys_and_duration(&normalize_match_key(tt), &normalize_match_key(ct), td, cd)?;
+        finish_lyric_score(base, &normalize_match_key(ta), ca, parsed)
+    }
+
     #[test]
     fn test_wbi_signing_deterministic() {
-        let keys = WbiKeys {
-            img_key: "7cd084941338484aae1ad9425b84077c".into(),
-            sub_key: "4932caff0ff746eab6f01bf08b70ac45".into(),
-        };
+        let keys = WbiKeys { img_key: "7cd084941338484aae1ad9425b84077c".into(), sub_key: "4932caff0ff746eab6f01bf08b70ac45".into() };
         assert_eq!(keys.mixin_key(), "ea1db124af3c7062474693fa704f4ff8");
-
-        let mut params = BTreeMap::new();
-        params.insert("foo".into(), "114".into());
-        params.insert("bar".into(), "514".into());
-        params.insert("zab".into(), "1919810".into());
-
-        let qs = sign_wbi_params_with_ts(params, &keys, "1702204169");
-        assert_eq!(
-            qs,
-            "bar=514&foo=114&wts=1702204169&zab=1919810&w_rid=8f6f2b5b3d485fe1886cec6a0be8c5d4"
-        );
+        let params = BTreeMap::from([("foo".into(), "114".into()), ("bar".into(), "514".into()), ("zab".into(), "1919810".into())]);
+        assert_eq!(sign_wbi_params_with_ts(params, &keys, "1702204169"), "bar=514&foo=114&wts=1702204169&zab=1919810&w_rid=8f6f2b5b3d485fe1886cec6a0be8c5d4");
     }
 
     #[test]
     fn test_helpers_bvid_duration_url() {
-        assert_eq!(
-            extract_bvid("https://www.bilibili.com/video/BV1GJ411x7h7/?spm_id_from=333"),
-            Some("BV1GJ411x7h7".into())
-        );
+        assert_eq!(extract_bvid("https://www.bilibili.com/video/BV1GJ411x7h7/?spm_id_from=333"), Some("BV1GJ411x7h7".into()));
         assert_eq!(extract_bvid("BV1GJ411x7h7"), Some("BV1GJ411x7h7".into()));
         assert_eq!(extract_bvid("not a bv"), None);
         assert_eq!(parse_duration_str("04:28"), 268);
         assert_eq!(parse_duration_str("1:02:03"), 3723);
-        assert_eq!(
-            normalize_bili_image_url("//i0.hdslb.com/bfs/archive/abc.jpg"),
-            "https://i0.hdslb.com/bfs/archive/abc.jpg"
-        );
-        assert_eq!(
-            normalize_bili_image_url("http://i1.hdslb.com/bfs/face/xyz.jpg"),
-            "https://i1.hdslb.com/bfs/face/xyz.jpg"
-        );
-        assert_eq!(
-            strip_search_highlight("<em class=\"keyword\">晴天</em> - 周杰伦"),
-            "晴天 - 周杰伦"
-        );
+        assert_eq!(normalize_bili_image_url("//i0.hdslb.com/bfs/archive/abc.jpg"), "https://i0.hdslb.com/bfs/archive/abc.jpg");
+        assert_eq!(normalize_bili_image_url("http://i1.hdslb.com/bfs/face/xyz.jpg"), "https://i1.hdslb.com/bfs/face/xyz.jpg");
+        assert_eq!(strip_search_highlight("<em class=\"keyword\">晴天</em> - 周杰伦"), "晴天 - 周杰伦");
     }
 
     #[test]
     fn test_proto_danmaku_and_lrc_alignment() {
-        // Synthetic protobuf: DmSegMobileReply { elems: DanmakuElem { progress: 2537, mode: 1, content: "前方高能" } }
-        let msg_content = "前方高能".as_bytes();
-        let mut elem = vec![0x10, 0xe9, 0x13, 0x18, 0x01, 0x3a, msg_content.len() as u8];
-        elem.extend_from_slice(msg_content);
+        let msg = "前方高能".as_bytes();
+        let mut elem = vec![0x10, 0xe9, 0x13, 0x18, 0x01, 0x3a, msg.len() as u8];
+        elem.extend_from_slice(msg);
         let mut packet = vec![0x0a, elem.len() as u8];
         packet.extend_from_slice(&elem);
-
         let items = parse_danmaku_seg_proto(&packet);
         assert_eq!(items.len(), 1);
-        assert!((items[0].time_sec - 2.537).abs() < 0.001);
-        assert_eq!(items[0].text, "前方高能");
-        assert_eq!(items[0].kind, "danmaku");
+        assert!((items[0].time_sec - 2.537).abs() < 0.001 && items[0].text == "前方高能" && items[0].kind == "danmaku");
 
-        // Multi-timestamp + [offset:-500] LRC alignment
-        let lrc = "[offset:-500]\n[00:10.00][01:00.00]副歌一句\n[00:14.50]下一句\n[01:04.00]结尾";
-        let lines = parse_lrc_lines(lrc, 90.0);
+        let lines = parse_lrc_lines("[offset:-500]\n[00:10.00][01:00.00]副歌一句\n[00:14.50]下一句\n[01:04.00]结尾", 90.0);
         assert_eq!(lines.len(), 4);
-        assert!((lines[0].time_sec - 9.5).abs() < 0.01);
-        assert!((lines[0].end_sec - 14.0).abs() < 0.01);
-        assert_eq!(lines[0].text, "副歌一句");
-        assert!((lines[2].time_sec - 59.5).abs() < 0.01);
-        assert!((lines[2].end_sec - 63.5).abs() < 0.01);
+        assert!((lines[0].time_sec - 9.5).abs() < 0.01 && (lines[0].end_sec - 14.0).abs() < 0.01 && lines[0].text == "副歌一句");
+        assert!((lines[2].time_sec - 59.5).abs() < 0.01 && (lines[2].end_sec - 63.5).abs() < 0.01);
 
-        // Song alignment validation & filtering
-        let sample_lrc = vec![
+        let sample = vec![
             LyricLineItem { time_sec: 1.0, end_sec: 5.0, text: "line 1".into(), sub_text: None, kind: "lrc".into() },
             LyricLineItem { time_sec: 5.0, end_sec: 9.0, text: "line 2".into(), sub_text: None, kind: "lrc".into() },
             LyricLineItem { time_sec: 9.0, end_sec: 13.0, text: "line 3".into(), sub_text: None, kind: "lrc".into() },
         ];
-        assert!(score_lyric_candidate("晴天", "周杰伦", 269, "晴天", "周杰伦", 270.0, &sample_lrc).is_some());
-        assert!(score_lyric_candidate("Trigger", "", 210, "Chrono Trigger", "", 119.0, &sample_lrc).is_none());
-
-        let (song, artist) = extract_song_and_artist_hint(
-            "【周杰伦】晴天 (Live)",
-            "02 - 晴天 (P2)",
-            "02 - 晴天",
-            "周杰伦",
-        );
-        assert_eq!(song, "晴天");
-        assert_eq!(artist, "周杰伦");
+        assert!(score_lyric_candidate("晴天", "周杰伦", 269, "晴天", "周杰伦", 270.0, &sample).is_some());
+        assert!(score_lyric_candidate("Trigger", "", 210, "Chrono Trigger", "", 119.0, &sample).is_none());
+        assert_eq!(extract_song_and_artist_hint("【周杰伦】晴天 (Live)", "02 - 晴天 (P2)", "02 - 晴天", "周杰伦"), ("晴天".into(), "周杰伦".into()));
     }
 
     #[tokio::test]
     async fn test_live_guest_search_and_related() {
-        let mut client = BiliClient::new().expect("client");
+        let client = BiliClient::new().expect("client");
         let items = client.search_videos("周杰伦 晴天", 1).await.expect("live search");
-        assert!(!items.is_empty(), "expected non-empty Bilibili search results");
-        assert!(items[0].pic.starts_with("https://") || items[0].pic.is_empty());
-
-        let rel = client
-            .get_related_videos("BV1GJ411x7h7")
-            .await
-            .expect("live related");
-        assert!(!rel.is_empty(), "expected non-empty related videos");
+        assert!(!items.is_empty() && (items[0].pic.starts_with("https://") || items[0].pic.is_empty()));
+        assert!(!client.get_related_videos("BV1GJ411x7h7").await.expect("live related").is_empty());
     }
 }

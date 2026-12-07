@@ -1,17 +1,20 @@
 :root,
 [data-theme="dark"] {
   --bg: #1f1e1d;
+  --bg-soft: rgba(38, 38, 36, 0.72);
   --glass-bg: rgba(31, 30, 29, 0.56);
-  --glass-bg-dense: rgba(31, 30, 29, 0.78);
+  --glass-bg-dense: rgba(31, 30, 29, 0.8);
   --panel: #262624;
   --panel-glass: rgba(38, 38, 36, 0.64);
   --line: #3d3a35;
   --ink: #f5f4ee;
   --ink-dim: #a8a69d;
+  --ink-muted: #a8a69d;
   --accent: #d97757;
   --accent-soft: rgba(217, 119, 87, 0.18);
   --accent-glow: rgba(217, 119, 87, 0.34);
   --warn: #e0a458;
+  --specular: rgba(255, 246, 236, 0.18);
   --glass-top-edge: rgba(255, 246, 236, 0.18);
   --glass-border: rgba(255, 245, 235, 0.11);
   --glass-bottom-edge: rgba(0, 0, 0, 0.36);
@@ -26,17 +29,20 @@
 
 [data-theme="light"] {
   --bg: #faf9f5;
+  --bg-soft: rgba(240, 238, 230, 0.78);
   --glass-bg: rgba(250, 249, 245, 0.62);
-  --glass-bg-dense: rgba(250, 249, 245, 0.82);
+  --glass-bg-dense: rgba(250, 249, 245, 0.84);
   --panel: #f0eee6;
   --panel-glass: rgba(240, 238, 230, 0.72);
   --line: #e3e0d6;
   --ink: #141413;
   --ink-dim: #6b6a64;
+  --ink-muted: #6b6a64;
   --accent: #c96442;
   --accent-soft: rgba(201, 100, 66, 0.14);
   --accent-glow: rgba(201, 100, 66, 0.28);
   --warn: #b7791f;
+  --specular: rgba(255, 255, 255, 0.82);
   --glass-top-edge: rgba(255, 255, 255, 0.82);
   --glass-border: rgba(20, 20, 19, 0.09);
   --glass-bottom-edge: rgba(20, 20, 19, 0.08);
@@ -50,74 +56,122 @@
 }
 
 :root {
-  --font-mono: "Sarasa Mono SC", "JetBrains Mono", "Cascadia Mono", "IBM Plex Mono", Consolas, monospace;
+  --font-mono: "Sarasa Mono SC", "JetBrains Mono", "Cascadia Mono", Consolas, monospace;
   --font-serif: "Source Han Serif SC", "Noto Serif SC", "Songti SC", Georgia, serif;
   --font-sans: "Segoe UI Variable", "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif;
-  --font-signature: "Segoe Script", "Lucida Handwriting", "Brush Script MT", "Freestyle Script", "STKaiti", "KaiTi", "FangSong", cursive;
+  --font-signature: "Segoe Script", "Lucida Handwriting", "Brush Script MT", "STKaiti", "KaiTi", cursive;
+  --font-kai: "STKaiti", "KaiTi", "Kaiti SC", "DFKai-SB", "FangSong", Georgia, serif;
   --crate-glass-blur: 8px;
 }
 
-*,
-*::before,
-*::after {
-  box-sizing: border-box;
+*, *::before, *::after { box-sizing: border-box; }
+
+html, body, #root {
+  margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden;
+  background: transparent; color: var(--ink); font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased; user-select: none;
 }
 
-html,
-body,
-#root {
-  margin: 0;
-  padding: 0;
-  width: 100%;
-  height: 100%;
-  overflow: hidden;
-  background: transparent;
-  color: var(--ink);
-  font-family: var(--font-sans);
-  -webkit-font-smoothing: antialiased;
-  user-select: none;
-}
-
-/* Browser-only preview backdrop when running outside Tauri */
 .szx-browser-stage {
-  position: relative;
-  width: 100%;
-  height: 100%;
+  position: relative; width: 100%; height: 100%;
   background: radial-gradient(circle at 22% 24%, rgba(217, 119, 87, 0.34), transparent 44%),
     radial-gradient(circle at 76% 68%, rgba(180, 130, 82, 0.25), transparent 50%),
     linear-gradient(135deg, #1b1714 0%, #2a211b 52%, #151413 100%);
 }
-
 [data-theme="light"] .szx-browser-stage {
   background: radial-gradient(circle at 20% 20%, rgba(226, 178, 132, 0.55), transparent 48%),
     radial-gradient(circle at 80% 75%, rgba(201, 100, 66, 0.26), transparent 52%),
     linear-gradient(135deg, #efe4d2 0%, #e5d2ba 50%, #f3ece0 100%);
 }
 
-.szx-mono {
-  font-family: var(--font-mono);
-  font-variant-numeric: tabular-nums;
+.szx-mono { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+.szx-serif { font-family: var(--font-serif); }
+.szx-kai { font-family: var(--font-kai); }
+.szx-ellipsis { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* Shared GlassPanel CSS-var pointer sheen (0 React renders on mousemove) */
+.szx-glass {
+  position: relative; border: 1px solid var(--glass-border); overflow: hidden;
+  box-shadow: inset 0 1px 0 0 var(--glass-top-edge), inset 0 -1px 0 0 var(--glass-bottom-edge), 0 18px 46px -14px var(--glass-shadow);
+  --mx: 50%; --my: 12%; --sheen-op: 0.25;
+}
+.szx-glass-sheen {
+  position: absolute; inset: 0; pointer-events: none; z-index: 1;
+  background: radial-gradient(420px circle at var(--mx) var(--my), var(--glass-rim), transparent 62%);
+  opacity: var(--sheen-op); transition: opacity 220ms ease;
+}
+.szx-glass-body {
+  position: relative; z-index: 2; width: 100%; height: 100%;
+  min-width: 0; min-height: 0; display: flex; flex-direction: column;
 }
 
-.szx-serif {
-  font-family: var(--font-serif);
+/* Shared semantic UI primitives (replaces 400+ inline style objects) */
+.szx-card {
+  padding: 12px; border-radius: 10px; background: var(--panel-glass);
+  border: 1px solid var(--glass-border); display: flex; flex-direction: column; gap: 8px;
 }
+.szx-input, .szx-select {
+  width: 100%; padding: 6px 10px; border-radius: 8px; border: 1px solid var(--line);
+  background: var(--bg-soft); color: var(--ink); font-size: 12px; outline: none; font-family: inherit;
+}
+.szx-input:focus, .szx-select:focus { border-color: var(--accent); }
+.szx-btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+  padding: 6px 12px; border-radius: 8px; border: 1px solid var(--line);
+  background: var(--panel-glass); color: var(--ink); font-size: 12px; cursor: pointer;
+  transition: border-color 140ms, background 140ms, opacity 140ms;
+}
+.szx-btn:hover { border-color: var(--accent); background: var(--accent-soft); }
+.szx-btn:disabled { opacity: 0.55; cursor: not-allowed; }
+.szx-btn-accent { background: var(--accent); color: #faf9f5; border-color: transparent; font-weight: 600; }
+.szx-btn-accent:hover { background: var(--accent); opacity: 0.92; }
+.szx-btn-warn { border-color: var(--warn); color: var(--warn); }
+.szx-btn-sm { padding: 4px 8px; font-size: 11px; border-radius: 6px; }
+.szx-row { display: flex; align-items: center; gap: 8px; }
+.szx-between { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.szx-col { display: flex; flex-direction: column; gap: 8px; }
+.szx-muted { color: var(--ink-dim); font-size: 11px; }
+.szx-drawer-wrap { position: fixed; top: 64px; right: 18px; bottom: 18px; z-index: 60; }
+.szx-drawer-head { padding: 13px 16px; border-bottom: 1px solid var(--line); display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.szx-drawer-body { flex: 1; overflow-y: auto; padding: 14px 16px; display: flex; flex-direction: column; gap: 12px; }
+.szx-zidan-pill {
+  display: inline-flex; align-items: center; gap: 2px; padding: 2px 6px; border-radius: 999px;
+  border: 1px solid var(--glass-border); background: var(--panel-glass);
+  box-shadow: inset 0 1px 0 var(--glass-top-edge); font-family: var(--font-kai);
+}
+.szx-zidan-pill button {
+  border: none; background: transparent; color: var(--ink-dim); cursor: pointer;
+  padding: 2px 7px; border-radius: 999px; font-family: inherit; font-size: 13px; font-weight: 600;
+}
+.szx-zidan-pill button.is-active { background: var(--accent); color: #faf9f5; }
+.szx-modal-backdrop {
+  position: fixed; inset: 0; z-index: 95; background: rgba(12, 11, 10, 0.52);
+  display: flex; align-items: center; justify-content: center; padding: 18px;
+}
+.szx-menu-item {
+  width: 100%; border: none; background: transparent; color: var(--ink);
+  display: flex; align-items: center; gap: 9px; padding: 7px 10px; border-radius: 7px;
+  font-size: 12px; cursor: pointer; text-align: left;
+}
+.szx-menu-item:hover { background: var(--accent-soft); color: var(--accent); }
+.szx-menu-item.is-danger { color: var(--warn); }
+.szx-menu-sep { height: 1px; background: var(--line); margin: 4px 6px; }
+.szx-toggle {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  padding: 8px 10px; border-radius: 9px; background: var(--panel-glass); border: 1px solid var(--glass-border);
+}
+.szx-switch {
+  width: 38px; height: 20px; border-radius: 999px; border: 1px solid var(--line);
+  background: var(--bg-soft); position: relative; cursor: pointer; flex-shrink: 0; transition: background 160ms;
+}
+.szx-switch.is-on { background: var(--accent); border-color: var(--accent); }
+.szx-switch::after {
+  content: ""; position: absolute; top: 2px; left: 2px; width: 14px; height: 14px;
+  border-radius: 50%; background: #faf9f5; transition: transform 160ms;
+}
+.szx-switch.is-on::after { transform: translateX(18px); }
 
-/* Thin subtle custom scrollbars */
-::-webkit-scrollbar {
-  width: 5px;
-  height: 5px;
-}
-
-::-webkit-scrollbar-track {
-  background: transparent;
-}
-
-::-webkit-scrollbar-thumb {
-  background: var(--line);
-  border-radius: 999px;
-}
-
-::-webkit-scrollbar-thumb:hover {
-  background: var(--accent);
-}
+::-webkit-scrollbar { width: 5px; height: 5px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: var(--line); border-radius: 999px; }
+::-webkit-scrollbar-thumb:hover { background: var(--accent); }

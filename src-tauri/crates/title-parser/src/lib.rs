@@ -1,33 +1,25 @@
 use std::collections::HashSet;
+use std::sync::{Arc, OnceLock};
 
+use regex::Regex;
 use serde::{Deserialize, Serialize};
 
 const DEFAULT_RULES_TOML: &str = include_str!("../../../../rules/default.toml");
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(default)]
 pub struct RulesFile {
-    #[serde(default)]
     pub noise: Vec<SimplePatternRule>,
-    #[serde(default)]
     pub version_rule: Vec<VersionPatternRule>,
-    #[serde(default)]
     pub rule: Vec<MainRule>,
-    #[serde(default)]
     pub uploader_rule: Vec<UploaderRule>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
-pub struct SimplePatternRule {
-    pub id: String,
-    pub pattern: String,
-}
+pub struct SimplePatternRule { pub id: String, pub pattern: String }
 
 #[derive(Debug, Clone, Deserialize)]
-pub struct VersionPatternRule {
-    pub id: String,
-    pub version: String,
-    pub pattern: String,
-}
+pub struct VersionPatternRule { pub id: String, pub version: String, pub pattern: String }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct MainRule {
@@ -48,9 +40,7 @@ pub struct UploaderRule {
     pub description: Option<String>,
 }
 
-fn default_priority() -> i32 {
-    50
-}
+fn default_priority() -> i32 { 50 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ParseContext {
@@ -75,241 +65,235 @@ pub struct ParsedTrack {
     pub stripped_input: String,
 }
 
-enum CompiledRegex {
-    Fast(regex::Regex),
-    Fancy(fancy_regex::Regex),
+fn compile_regex(pattern: &str) -> Result<Regex, String> {
+    Regex::new(pattern).map_err(|e| format!("无效正则 '{pattern}': {e}"))
 }
 
-impl CompiledRegex {
-    fn compile(pattern: &str) -> Result<Self, String> {
-        match regex::Regex::new(pattern) {
-            Ok(re) => Ok(Self::Fast(re)),
-            Err(_) => fancy_regex::Regex::new(pattern)
-                .map(Self::Fancy)
-                .map_err(|e| format!("无效正则 '{pattern}': {e}")),
-        }
-    }
+fn strip_all_single_pass(re: &Regex, text: &str, matched_out: &mut Vec<String>) -> Option<String> {
+    let mut it = re.find_iter(text);
+    let first = it.next()?;
+    let mut out = String::with_capacity(text.len());
+    let mut push_match = |m: regex::Match<'_>, last: &mut usize| {
+        let clean = clean_bracket_edges(m.as_str());
+        if !clean.is_empty() { matched_out.push(clean.to_string()); }
+        out.push_str(&text[*last..m.start()]);
+        out.push(' ');
+        *last = m.end();
+    };
+    let mut last = 0usize;
+    push_match(first, &mut last);
+    for m in it { push_match(m, &mut last); }
+    out.push_str(&text[last..]);
+    Some(out)
+}
 
-    fn capture_named(&self, text: &str, group: &str) -> Option<String> {
-        match self {
-            Self::Fast(re) => re
-                .captures(text)
-                .and_then(|c| c.name(group))
-                .map(|m| m.as_str().trim().to_string()),
-            Self::Fancy(re) => re
-                .captures(text)
-                .ok()
-                .flatten()
-                .and_then(|c| c.name(group))
-                .map(|m| m.as_str().trim().to_string()),
-        }
-    }
+fn extract_version(re: &Regex, text: &str) -> Option<(String, Option<String>)> {
+    let caps = re.captures(text)?;
+    let m = caps.get(0)?;
+    let orig = caps.name("orig").map(|g| g.as_str().trim()).filter(|s| !s.is_empty()).map(str::to_string);
+    let mut s = String::with_capacity(text.len() - m.len() + 1);
+    s.push_str(&text[..m.start()]);
+    s.push(' ');
+    s.push_str(&text[m.end()..]);
+    Some((s, orig))
+}
 
-    fn strip_all(&self, text: &str, matched_out: &mut Vec<String>) -> String {
-        match self {
-            Self::Fast(re) => {
-                for m in re.find_iter(text) {
-                    let clean = clean_bracket_edges(m.as_str());
-                    if !clean.is_empty() {
-                        matched_out.push(clean);
-                    }
-                }
-                re.replace_all(text, " ").into_owned()
-            }
-            Self::Fancy(re) => {
-                let mut current = text.to_string();
-                let mut guard = 0;
-                while guard < 12 {
-                    guard += 1;
-                    let Ok(Some(m)) = re.find(&current) else {
-                        break;
-                    };
-                    if m.start() == m.end() {
-                        break;
-                    }
-                    let clean = clean_bracket_edges(m.as_str());
-                    if !clean.is_empty() {
-                        matched_out.push(clean);
-                    }
-                    current = format!("{} {}", &current[..m.start()], &current[m.end()..]);
-                }
-                current
-            }
-        }
-    }
+fn capture_title_artist<'t>(re: &Regex, text: &'t str) -> Option<(&'t str, Option<&'t str>)> {
+    let caps = re.captures(text)?;
+    let title = caps.name("title")?.as_str().trim();
+    let artist = caps.name("artist").map(|m| m.as_str().trim()).filter(|s| !s.is_empty());
+    Some((title, artist))
+}
 
-    fn extract_version(&self, text: &str) -> Option<(String, Option<String>)> {
+struct CompiledRule<R> {
+    meta: R,
+    re: Arc<Regex>,
+    trigger: RuleTrigger,
+}
+
+#[derive(Clone, Copy)]
+enum RuleTrigger {
+    Any,
+    StartsWith(&'static str),
+    ContainsAny(&'static [&'static str]),
+    ContainsAnyCi(&'static [&'static str]),
+    EndsWith(&'static str),
+}
+
+#[inline]
+fn contains_ascii_ci(hay: &str, needle_lc: &str) -> bool {
+    if !needle_lc.is_ascii() { return hay.contains(needle_lc); }
+    let (hb, nb) = (hay.as_bytes(), needle_lc.as_bytes());
+    if nb.len() > hb.len() { return false; }
+    let n0 = nb[0];
+    let n0_up = n0.to_ascii_uppercase();
+    for i in 0..=hb.len() - nb.len() {
+        let b = hb[i];
+        if (b == n0 || b == n0_up) && hb[i..i + nb.len()].eq_ignore_ascii_case(nb) { return true; }
+    }
+    false
+}
+
+impl RuleTrigger {
+    #[inline]
+    fn may_match(self, s: &str) -> bool {
         match self {
-            Self::Fast(re) => re.captures(text).and_then(|caps| {
-                let m = caps.get(0)?;
-                let orig = caps
-                    .name("orig")
-                    .map(|g| g.as_str().trim().to_string())
-                    .filter(|s| !s.is_empty());
-                let stripped = format!("{} {}", &text[..m.start()], &text[m.end()..]);
-                Some((stripped, orig))
-            }),
-            Self::Fancy(re) => re.captures(text).ok().flatten().and_then(|caps| {
-                let m = caps.get(0)?;
-                let orig = caps
-                    .name("orig")
-                    .map(|g| g.as_str().trim().to_string())
-                    .filter(|s| !s.is_empty());
-                let stripped = format!("{} {}", &text[..m.start()], &text[m.end()..]);
-                Some((stripped, orig))
-            }),
+            Self::Any => true,
+            Self::StartsWith(p) => s.starts_with(p),
+            Self::EndsWith(p) => s.ends_with(p),
+            Self::ContainsAny(needles) => needles.iter().any(|n| s.contains(n)),
+            Self::ContainsAnyCi(needles) => needles.iter().any(|n| contains_ascii_ci(s, n)),
         }
     }
 }
 
+fn infer_main_trigger(id: &str) -> RuleTrigger {
+    match id {
+        "bracket-artist" => RuleTrigger::StartsWith("【"),
+        "angle-title-artist" => RuleTrigger::ContainsAny(&["<"]),
+        "dash-separated" => RuleTrigger::ContainsAny(&["-", "–", "—"]),
+        "series-pipe-title" | "pipe-trailing-artist" => RuleTrigger::ContainsAny(&["|", "｜", "丨"]),
+        "vocaloid-slash" => RuleTrigger::ContainsAny(&["/"]),
+        "book-title" => RuleTrigger::ContainsAny(&["《"]),
+        "trailing-bracket-title" => RuleTrigger::EndsWith("】"),
+        "corner-quote-title" => RuleTrigger::ContainsAny(&["「"]),
+        _ => RuleTrigger::Any,
+    }
+}
+
+fn infer_noise_trigger(id: &str) -> RuleTrigger {
+    match id {
+        "quality-tags" => RuleTrigger::ContainsAny(&["【", "[", "("]),
+        "stage-warning-banner" => RuleTrigger::ContainsAny(&["⚠", "⚡"]),
+        _ => RuleTrigger::Any,
+    }
+}
+
+fn infer_version_trigger(id: &str) -> RuleTrigger {
+    match id {
+        "live" => RuleTrigger::ContainsAnyCi(&["live", "现场", "演唱", "音乐节", "fancam", "直拍"]),
+        "cover" => RuleTrigger::ContainsAnyCi(&["cover", "翻唱", "翻自", "弹唱", "翻跳"]),
+        "remix" => RuleTrigger::ContainsAnyCi(&["mix", "bootleg", "mashup", "dj版"]),
+        "instrumental" => RuleTrigger::ContainsAnyCi(&["伴奏", "inst", "vocal", "纯音乐", "卡拉"]),
+        _ => RuleTrigger::Any,
+    }
+}
+
+fn compiled_defaults() -> &'static Arc<TitleParser> {
+    static DEFAULTS: OnceLock<Arc<TitleParser>> = OnceLock::new();
+    DEFAULTS.get_or_init(|| Arc::new(TitleParser::from_config(toml::from_str(DEFAULT_RULES_TOML).unwrap_or_default())))
+}
+
+#[derive(Clone)]
 pub struct TitleParser {
-    noise_rules: Vec<(String, CompiledRegex)>,
-    version_rules: Vec<(String, String, CompiledRegex)>,
-    main_rules: Vec<(MainRule, CompiledRegex)>,
-    uploader_rules: Vec<(UploaderRule, CompiledRegex)>,
+    noise_rules: Arc<[(String, Regex, RuleTrigger)]>,
+    version_rules: Arc<[(String, String, Regex, RuleTrigger)]>,
+    main_rules: Vec<CompiledRule<MainRule>>,
+    uploader_rules: Vec<(UploaderRule, Arc<Regex>)>,
 }
 
 impl TitleParser {
-    pub fn from_default_with_extras(
-        extra_main: Vec<MainRule>,
-        extra_uploader: Vec<UploaderRule>,
-    ) -> Self {
-        let mut cfg: RulesFile = toml::from_str(DEFAULT_RULES_TOML).unwrap_or(RulesFile {
-            noise: Vec::new(),
-            version_rule: Vec::new(),
-            rule: Vec::new(),
-            uploader_rule: Vec::new(),
-        });
-        cfg.rule.extend(extra_main);
-        cfg.uploader_rule.extend(extra_uploader);
-        Self::from_config(cfg)
-    }
+    pub fn default_shared() -> Arc<Self> { Arc::clone(compiled_defaults()) }
 
-    pub fn from_config(mut cfg: RulesFile) -> Self {
-        let noise_rules = cfg
-            .noise
-            .into_iter()
-            .filter_map(|r| CompiledRegex::compile(&r.pattern).ok().map(|re| (r.id, re)))
-            .collect();
-
-        let version_rules = cfg
-            .version_rule
-            .into_iter()
-            .filter_map(|r| {
-                CompiledRegex::compile(&r.pattern)
-                    .ok()
-                    .map(|re| (r.id, r.version, re))
-            })
-            .collect();
-
-        cfg.rule.sort_by(|a, b| b.priority.cmp(&a.priority));
-        let main_rules = cfg
-            .rule
-            .into_iter()
-            .filter_map(|r| CompiledRegex::compile(&r.pattern).ok().map(|re| (r, re)))
-            .collect();
-
-        let uploader_rules = cfg
-            .uploader_rule
-            .into_iter()
-            .filter_map(|r| CompiledRegex::compile(&r.pattern).ok().map(|re| (r, re)))
-            .collect();
-
+    pub fn from_default_with_extras(extra_main: Vec<MainRule>, extra_uploader: Vec<UploaderRule>) -> Self {
+        let base = compiled_defaults();
+        if extra_main.is_empty() && extra_uploader.is_empty() {
+            return (**base).clone();
+        }
+        let mut main_rules = base.main_rules.clone();
+        main_rules.extend(extra_main.into_iter().filter_map(|r| {
+            let trigger = infer_main_trigger(&r.id);
+            compile_regex(&r.pattern).ok().map(|re| CompiledRule { meta: r, re: Arc::new(re), trigger })
+        }));
+        main_rules.sort_by(|a, b| b.meta.priority.cmp(&a.meta.priority));
+        let mut uploader_rules = base.uploader_rules.clone();
+        uploader_rules.extend(extra_uploader.into_iter().filter_map(|r| compile_regex(&r.pattern).ok().map(|re| (r, Arc::new(re)))));
         Self {
-            noise_rules,
-            version_rules,
+            noise_rules: Arc::clone(&base.noise_rules),
+            version_rules: Arc::clone(&base.version_rules),
             main_rules,
             uploader_rules,
         }
     }
 
+    pub fn from_config(mut cfg: RulesFile) -> Self {
+        let noise: Vec<_> = cfg.noise.into_iter().filter_map(|r| {
+            let trig = infer_noise_trigger(&r.id);
+            compile_regex(&r.pattern).ok().map(|re| (r.id, re, trig))
+        }).collect();
+        let vers: Vec<_> = cfg.version_rule.into_iter().filter_map(|r| {
+            let trig = infer_version_trigger(&r.id);
+            compile_regex(&r.pattern).ok().map(|re| (r.id, r.version, re, trig))
+        }).collect();
+        cfg.rule.sort_by(|a, b| b.priority.cmp(&a.priority));
+        let main_rules = cfg.rule.into_iter().filter_map(|r| {
+            let trigger = infer_main_trigger(&r.id);
+            compile_regex(&r.pattern).ok().map(|re| CompiledRule { meta: r, re: Arc::new(re), trigger })
+        }).collect();
+        let uploader_rules = cfg.uploader_rule.into_iter().filter_map(|r| compile_regex(&r.pattern).ok().map(|re| (r, Arc::new(re)))).collect();
+        Self { noise_rules: Arc::from(noise), version_rules: Arc::from(vers), main_rules, uploader_rules }
+    }
+
     pub fn validate_pattern(pattern: &str) -> Result<(), String> {
         let trimmed = pattern.trim();
-        if trimmed.is_empty() {
-            return Err("正则模式不能为空".into());
-        }
+        if trimmed.is_empty() { return Err("正则模式不能为空".into()); }
         if !trimmed.contains("(?P<title>") && !trimmed.contains("(?<title>") {
             return Err("正则需包含命名捕获组 (?P<title>...) 以提取歌名".into());
         }
-        CompiledRegex::compile(trimmed).map(|_| ())
+        compile_regex(trimmed).map(|_| ())
     }
 
     pub fn parse(&self, raw_title: &str, ctx: &ParseContext) -> ParsedTrack {
-        // Choose effective input: prefer specific multi-P part_name when present and informative
         let part_clean = ctx.part_name.trim();
-        let source_title = if !part_clean.is_empty()
-            && part_clean != raw_title.trim()
-            && !is_generic_part_name(part_clean)
-        {
-            part_clean
-        } else {
-            raw_title
-        };
-
-        let normalized = normalize_title(source_title);
+        let is_from_part = !part_clean.is_empty() && part_clean != raw_title.trim() && !is_generic_part_name(part_clean);
+        let normalized = normalize_title(if is_from_part { part_clean } else { raw_title });
         let mut working = normalized.clone();
         let mut tags = Vec::new();
 
-        // Step 2: noise & optional leading multi-P index stripping ("01. ", "02、", "01 - ")
-        if source_title != raw_title {
-            working = strip_leading_track_index(&working);
+        if is_from_part { working = strip_leading_track_index(&working).to_string(); }
+        for (_, re, trig) in self.noise_rules.iter() {
+            if trig.may_match(&working) {
+                if let Some(next) = strip_all_single_pass(re, &working, &mut tags) { working = next; }
+            }
         }
-        for (_id, re) in &self.noise_rules {
-            working = re.strip_all(&working, &mut tags);
-        }
-        if source_title != raw_title {
-            working = strip_leading_track_index(&working);
-        }
-        working = collapse_spaces(&working);
-        working = trim_punct_edges(&working);
+        if is_from_part { working = strip_leading_track_index(&working).to_string(); }
+        let collapsed = collapse_spaces(&working);
+        let trimmed_w = trim_punct_edges(&collapsed);
+        if trimmed_w != working { working = trimmed_w.to_string(); }
 
-        // Step 3: version extraction (extract all matching version badges, e.g. both 【翻唱】 and （Cover：原唱）)
         let mut version = "Original".to_string();
-        for (_id, ver_name, re) in &self.version_rules {
-            for _ in 0..4 {
-                let Some((next_work, orig_hint)) = re.extract_version(&working) else {
-                    break;
-                };
-                if version == "Original" {
-                    version = ver_name.clone();
+        if may_have_version(&working) {
+            for (_, ver_name, re, trig) in self.version_rules.iter() {
+                if !trig.may_match(&working) { continue; }
+                for _ in 0..4 {
+                    let Some((next_work, orig_hint)) = extract_version(re, &working) else { break };
+                    if version == "Original" { version = ver_name.clone(); }
+                    if let Some(orig) = orig_hint { tags.push(format!("原唱:{orig}")); }
+                    let c = collapse_spaces(&next_work);
+                    let cleaned = trim_punct_edges(&c);
+                    if cleaned == working { break; }
+                    working = cleaned.to_string();
                 }
-                if let Some(orig) = orig_hint {
-                    tags.push(format!("原唱:{orig}"));
-                }
-                let cleaned = trim_punct_edges(&collapse_spaces(&next_work));
-                if cleaned == working {
-                    break;
-                }
-                working = cleaned;
             }
         }
-        // Fallback version scan from parent raw_title if part_name didn't carry it
-        if version == "Original" && source_title != raw_title {
+        if version == "Original" && is_from_part {
             let norm_parent = normalize_title(raw_title);
-            for (_id, ver_name, re) in &self.version_rules {
-                if re.extract_version(&norm_parent).is_some() {
-                    version = ver_name.clone();
-                    break;
+            if may_have_version(&norm_parent) {
+                for (_, ver_name, re, trig) in self.version_rules.iter() {
+                    if trig.may_match(&norm_parent) && re.is_match(&norm_parent) { version = ver_name.clone(); break; }
                 }
             }
         }
-
         let stripped_input = working.clone();
 
-        // Step 4: Uploader-specific rules first, then priority main rules
-        let mut matched_title: Option<String> = None;
-        let mut matched_artist: Option<String> = None;
-        let mut hit_rule_id = "fallback-uploader".to_string();
-        let mut base_conf = 0.48f32;
-        let mut reason = "未能命中规则，暂时以 UP 主作歌手兜底".to_string();
+        let (mut matched_title, mut matched_artist) = (None::<String>, None::<String>);
+        let (mut hit_rule_id, mut base_conf, mut reason) = ("fallback-uploader".to_string(), 0.48f32, "未能命中规则，暂时以 UP 主作歌手兜底".to_string());
 
         for (ur, re) in &self.uploader_rules {
-            if ur.mid != 0 && ur.mid != ctx.owner_mid {
-                continue;
-            }
-            if let Some(t) = re.capture_named(&working, "title") {
-                matched_title = Some(t);
-                matched_artist = re.capture_named(&working, "artist");
+            if ur.mid != 0 && ur.mid != ctx.owner_mid { continue; }
+            if let Some((t, a)) = capture_title_artist(re, &working) {
+                matched_title = Some(t.to_string());
+                matched_artist = a.map(str::to_string);
                 hit_rule_id = ur.id.clone();
                 base_conf = 0.94;
                 reason = format!("命中专属 UP 规则 ({hit_rule_id})");
@@ -318,331 +302,223 @@ impl TitleParser {
         }
 
         if matched_title.is_none() {
-            for (mr, re) in &self.main_rules {
-                if let Some(t) = re.capture_named(&working, "title") {
-                    let cleaned_t = trim_punct_edges(&t);
-                    if cleaned_t.is_empty() {
-                        continue;
-                    }
-                    let cap_artist = re.capture_named(&working, "artist").filter(|s| !s.is_empty());
-
-                    // Special handling for bracket-artist:
-                    // 1) "【本草纲目|4K纯享】蹲！" -> bracket holds song title + quality tag
-                    // 2) "【4K纯享】..." or "【中字】..." -> bracket is a tag/topic, not an artist
-                    if mr.id == "bracket-artist" {
-                        if let Some(ref raw_br) = cap_artist {
-                            if let Some((song_part, tag_part)) = raw_br.split_once(['|', '｜', '丨']) {
-                                if is_noise_or_topic_label(tag_part) && !song_part.trim().is_empty() {
-                                    matched_title = Some(song_part.trim().to_string());
-                                    matched_artist = if !ctx.owner_name.is_empty() {
-                                        Some(ctx.owner_name.clone())
-                                    } else {
-                                        None
-                                    };
-                                    hit_rule_id = "bracket-song-pipe-tag".to_string();
-                                    base_conf = 0.88;
-                                    reason = "命中规则 bracket-song-pipe-tag".to_string();
-                                    break;
-                                }
-                            }
-                            if is_noise_or_topic_label(raw_br) {
-                                // Strip the leading topic/tag bracket and let remaining rules or clean title take over
-                                matched_title = Some(cleaned_t);
-                                matched_artist = if !ctx.owner_name.is_empty() {
-                                    Some(ctx.owner_name.clone())
-                                } else {
-                                    None
-                                };
-                                hit_rule_id = "bracket-tag-stripped".to_string();
-                                base_conf = 0.80;
-                                reason = "剥离前缀标签括号".to_string();
+            let owner_opt = (!ctx.owner_name.is_empty()).then(|| ctx.owner_name.clone());
+            for cr in &self.main_rules {
+                if !cr.trigger.may_match(&working) { continue; }
+                let (mr, re) = (&cr.meta, &cr.re);
+                let Some((t, cap_artist)) = capture_title_artist(re, &working) else { continue };
+                let cleaned_t = trim_punct_edges(t);
+                if cleaned_t.is_empty() { continue; }
+                if mr.id == "bracket-artist" {
+                    if let Some(raw_br) = cap_artist {
+                        if let Some((song_part, tag_part)) = raw_br.split_once(['|', '｜', '丨']) {
+                            if is_noise_or_topic_label(tag_part) && !song_part.trim().is_empty() {
+                                matched_title = Some(song_part.trim().to_string());
+                                matched_artist = owner_opt.clone();
+                                hit_rule_id = "bracket-song-pipe-tag".into();
+                                base_conf = 0.88;
+                                reason = "命中规则 bracket-song-pipe-tag".into();
                                 break;
                             }
                         }
-                    }
-
-                    // Reject pure numbers as artist in dash-separated / slash rules
-                    if let Some(ref a) = cap_artist {
-                        if a.chars().all(|c| c.is_ascii_digit() || c.is_whitespace()) {
-                            continue;
+                        if is_noise_or_topic_label(raw_br) {
+                            matched_title = Some(cleaned_t.to_string());
+                            matched_artist = owner_opt.clone();
+                            hit_rule_id = "bracket-tag-stripped".into();
+                            base_conf = 0.80;
+                            reason = "剥离前缀标签括号".into();
+                            break;
                         }
                     }
-
-                    matched_title = Some(cleaned_t);
-                    matched_artist = if cap_artist.is_some() {
-                        cap_artist
-                    } else if mr.artist_from.as_deref() == Some("uploader") && !ctx.owner_name.is_empty() {
-                        Some(ctx.owner_name.clone())
-                    } else {
-                        None
-                    };
-                    hit_rule_id = mr.id.clone();
-                    base_conf = match mr.id.as_str() {
-                        "bracket-artist" => 0.87,
-                        "angle-title-artist" => 0.90,
-                        "dash-separated" => 0.85,
-                        "vocaloid-slash" => 0.82,
-                        "pipe-trailing-artist" => 0.82,
-                        "book-title" => 0.78,
-                        "trailing-bracket-title" => 0.84,
-                        "corner-quote-title" => 0.82,
-                        "series-pipe-title" => 0.84,
-                        _ if mr.priority >= 85 => 0.86,
-                        _ if mr.priority >= 70 => 0.78,
-                        _ => 0.74,
-                    };
-                    reason = format!("命中规则 {hit_rule_id}");
-                    break;
                 }
+                if cap_artist.is_some_and(|a| a.chars().all(|c| c.is_ascii_digit() || c.is_whitespace())) { continue; }
+                matched_title = Some(cleaned_t.to_string());
+                matched_artist = cap_artist.map(str::to_string).or_else(|| (mr.artist_from.as_deref() == Some("uploader")).then(|| owner_opt.clone()).flatten());
+                hit_rule_id = mr.id.clone();
+                base_conf = match mr.id.as_str() {
+                    "angle-title-artist" => 0.90,
+                    "bracket-artist" => 0.87,
+                    "dash-separated" => 0.85,
+                    "trailing-bracket-title" | "series-pipe-title" => 0.84,
+                    "vocaloid-slash" | "pipe-trailing-artist" | "corner-quote-title" => 0.82,
+                    "book-title" => 0.78,
+                    _ if mr.priority >= 85 => 0.86,
+                    _ if mr.priority >= 70 => 0.78,
+                    _ => 0.74,
+                };
+                reason = format!("命中规则 {hit_rule_id}");
+                break;
             }
         }
 
-        // If this is a multi-P video with an informative part_name, promote confidence and infer album/artist from raw_title
-        if matched_title.is_none() && source_title != raw_title && !working.is_empty() {
+        if matched_title.is_none() && is_from_part && !working.is_empty() {
             matched_title = Some(working.clone());
             if matched_artist.is_none() {
-                matched_artist = extract_leading_bracket_album(raw_title)
-                    .or_else(|| (!ctx.owner_name.trim().is_empty()).then(|| ctx.owner_name.trim().to_string()));
+                let o = ctx.owner_name.trim();
+                matched_artist = extract_leading_bracket_album(raw_title).or_else(|| (!o.is_empty()).then(|| o.to_string()));
             }
-            hit_rule_id = "multipage-part".to_string();
+            hit_rule_id = "multipage-part".into();
             base_conf = 0.86;
-            reason = "分P独立曲目识别".to_string();
+            reason = "分P独立曲目识别".into();
         }
 
-        let mut final_title = matched_title
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| {
-                if working.is_empty() {
-                    normalized.clone()
-                } else {
-                    working.clone()
-                }
-            });
-        // Strip outer 《》 if rule left book quotes around title
-        final_title = final_title
-            .trim_start_matches('《')
-            .trim_end_matches('》')
-            .trim()
-            .to_string();
+        let cand = matched_title.filter(|s| !s.is_empty()).unwrap_or_else(|| if working.is_empty() { normalized.clone() } else { working.clone() });
+        let unq = cand.trim_start_matches('《').trim_end_matches('》').trim();
+        let final_title = if !unq.is_empty() { unq.to_string() } else if !cand.trim().is_empty() { cand.trim().to_string() } else { normalized.clone() };
 
-        let fallback_artist = if ctx.owner_name.trim().is_empty() {
-            "未知艺人".to_string()
-        } else {
-            ctx.owner_name.trim().to_string()
-        };
-        let artist_raw = matched_artist.unwrap_or_else(|| fallback_artist.clone());
-        let artists: Vec<String> = split_artists(&artist_raw);
-        let artist_display = if artists.is_empty() {
-            fallback_artist
-        } else {
-            artists.join(" / ")
-        };
+        let owner_trim = ctx.owner_name.trim();
+        let fallback_artist = if owner_trim.is_empty() { "未知艺人".to_string() } else { owner_trim.to_string() };
+        let artists = split_artists(&matched_artist.unwrap_or_else(|| fallback_artist.clone()));
+        let artist_display = if artists.is_empty() { fallback_artist } else if artists.len() == 1 { artists[0].clone() } else { artists.join(" / ") };
 
-        // Step 5: Context validation & confidence adjustment
         let mut conf = base_conf;
-        let owner_lc = ctx.owner_name.to_lowercase();
-        let desc_lc = ctx.desc.to_lowercase();
-        if artists.iter().any(|a| {
-            let al = a.to_lowercase();
-            !al.is_empty() && (owner_lc.contains(&al) || al.contains(&owner_lc) || desc_lc.contains(&al))
-        }) {
-            conf += 0.08;
-            reason.push_str(" · UP/简介佐证");
+        if !owner_trim.is_empty() || !ctx.desc.is_empty() {
+            let (owner_lc, desc_lc) = (owner_trim.to_lowercase(), ctx.desc.to_lowercase());
+            if artists.iter().any(|a| {
+                let al = a.to_lowercase();
+                !al.is_empty()
+                    && ((!owner_lc.is_empty() && (owner_lc.contains(&al) || al.contains(&owner_lc)))
+                        || (!desc_lc.is_empty() && desc_lc.contains(&al)))
+            }) {
+                conf += 0.08;
+                reason.push_str(" · UP/简介佐证");
+            }
         }
         if final_title.chars().count() > 42 || has_unbalanced_brackets(&final_title) {
             conf -= 0.16;
             reason.push_str(" · 标题较长/含未闭合括号");
         }
-        if ctx.tname.contains("翻唱") && version == "Cover" {
-            conf += 0.05;
-        }
+        if ctx.tname.contains("翻唱") && version == "Cover" { conf += 0.05; }
         conf = conf.clamp(0.05, 0.99);
 
-        let mut seen = HashSet::new();
-        let dedup_tags: Vec<String> = tags
-            .into_iter()
-            .filter(|t| seen.insert(t.clone()))
-            .collect();
+        if tags.len() > 1 {
+            let mut seen = HashSet::with_capacity(tags.len());
+            tags.retain(|t| seen.insert(t.clone()));
+        }
 
         ParsedTrack {
-            title: final_title,
-            artists,
-            artist_display,
-            version,
-            tags: dedup_tags,
+            title: final_title, artists, artist_display, version, tags,
             confidence: (conf * 100.0).round() / 100.0,
-            rule_id: hit_rule_id,
-            reason,
-            normalized_input: normalized,
-            stripped_input,
+            rule_id: hit_rule_id, reason, normalized_input: normalized, stripped_input,
         }
     }
+}
+
+#[inline]
+fn may_have_version(s: &str) -> bool {
+    // Version rules in default.toml require a bracket or space before the version keyword
+    s.as_bytes().iter().any(|&b| matches!(b, b'(' | b'[' | b' ')) || s.contains('【')
+}
+
+impl<R: Clone> Clone for CompiledRule<R> {
+    fn clone(&self) -> Self { Self { meta: self.meta.clone(), re: Arc::clone(&self.re), trigger: self.trigger } }
 }
 
 pub fn is_generic_part_name(part: &str) -> bool {
     let lower = part.trim().to_lowercase();
-    if matches!(
-        lower.as_str(),
-        "" | "full" | "正片" | "完整版" | "视频" | "音频" | "mv" | "pv" | "audio" | "video"
-    ) {
+    if matches!(lower.as_str(), "" | "full" | "正片" | "完整版" | "视频" | "音频" | "mv" | "pv" | "audio" | "video") {
         return true;
     }
-    let stripped = lower
-        .trim_start_matches("part")
-        .trim_start_matches("disc")
-        .trim_start_matches("分p")
-        .trim_start_matches("cd")
-        .trim_start_matches("ep")
-        .trim_start_matches('p')
-        .trim_start_matches(|c: char| matches!(c, ' ' | '-' | '_' | '.' | '#' | ':' | '：'));
-    !stripped.is_empty() && stripped.len() <= 3 && stripped.chars().all(|c| c.is_ascii_digit())
+    let after = ["part", "disc", "分p", "cd", "ep", "p"].iter().find_map(|p| lower.strip_prefix(p)).unwrap_or(&lower);
+    let digits = after.trim_start_matches(|c: char| matches!(c, ' ' | '-' | '_' | '.' | '#' | ':' | '：'));
+    !digits.is_empty() && digits.len() <= 3 && digits.bytes().all(|b| b.is_ascii_digit())
 }
 
 fn normalize_title(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
+    let mut in_sp = true;
     for ch in input.chars() {
-        let mapped = match ch {
-            '（' => '(',
-            '）' => ')',
-            '［' => '[',
-            '］' => ']',
-            '　' => ' ',
-            '：' => ':',
-            '－' => '-',
-            _ => ch,
-        };
-        out.push(mapped);
+        let m = match ch { '（' => '(', '）' => ')', '［' => '[', '］' => ']', '　' => ' ', '：' => ':', '－' => '-', _ => ch };
+        if m.is_whitespace() { if !in_sp { out.push(' '); in_sp = true; } }
+        else { out.push(m); in_sp = false; }
     }
-    collapse_spaces(&out)
+    if out.ends_with(' ') { out.pop(); }
+    out
 }
 
 fn collapse_spaces(s: &str) -> String {
-    s.split_whitespace().collect::<Vec<_>>().join(" ")
+    let mut out = String::with_capacity(s.len());
+    let mut in_sp = true;
+    for ch in s.chars() {
+        if ch.is_whitespace() { if !in_sp { out.push(' '); in_sp = true; } }
+        else { out.push(ch); in_sp = false; }
+    }
+    if out.ends_with(' ') { out.pop(); }
+    out
 }
 
-fn clean_bracket_edges(s: &str) -> String {
-    s.trim()
-        .trim_matches(|c| matches!(c, '【' | '】' | '[' | ']' | '(' | ')' | '（' | '）'))
-        .trim()
-        .to_string()
+fn clean_bracket_edges(s: &str) -> &str {
+    s.trim().trim_matches(|c| matches!(c, '【' | '】' | '[' | ']' | '(' | ')' | '（' | '）')).trim()
 }
 
-fn trim_punct_edges(s: &str) -> String {
-    s.trim()
-        .trim_matches(|c: char| matches!(c, '-' | '–' | '—' | '/' | '|' | ':' | '：' | ' '))
-        .trim()
-        .to_string()
+fn trim_punct_edges(s: &str) -> &str {
+    s.trim().trim_matches(|c: char| matches!(c, '-' | '–' | '—' | '/' | '|' | ':' | '：' | ' ')).trim()
 }
 
-fn strip_leading_track_index(s: &str) -> String {
-    let mut trimmed = s.trim_start();
-    // 0. Strip leading bracketed page tag like "[P01] ", "【02】 "
-    for (open, close) in [('【', '】'), ('[', ']'), ('(', ')')] {
-        if let Some(after_open) = trimmed.strip_prefix(open) {
-            if let Some((inside, rest)) = after_open.split_once(close) {
-                if is_generic_part_name(inside) && !rest.trim().is_empty() {
-                    trimmed = rest.trim_start();
-                    break;
-                }
+fn strip_ascii_prefix_ci<'a>(s: &'a str, pfx: &str) -> Option<&'a str> {
+    (s.len() >= pfx.len() && s.is_char_boundary(pfx.len()) && s[..pfx.len()].eq_ignore_ascii_case(pfx)).then(|| &s[pfx.len()..])
+}
+
+fn strip_leading_track_index(s: &str) -> &str {
+    let mut t = s.trim_start();
+    for (o, c) in [('【', '】'), ('[', ']'), ('(', ')')] {
+        if let Some((inside, rest)) = t.strip_prefix(o).and_then(|r| r.split_once(c)) {
+            if is_generic_part_name(inside) && !rest.trim().is_empty() { t = rest.trim_start(); break; }
+        }
+    }
+    for pfx in ["ep", "p"] {
+        if let Some(after) = strip_ascii_prefix_ci(t, pfx) {
+            let d = after.bytes().take_while(u8::is_ascii_digit).count();
+            if (1..=3).contains(&d) {
+                let c = after[d..].trim_start_matches(|c: char| matches!(c, ':' | '：' | '.' | '、' | '-' | '–' | '—' | '_' | ')' | ' ')).trim();
+                if !c.is_empty() { return c; }
             }
         }
     }
-
-    // 1. Strip leading "P27:", "P1 ", "EP1 ", "Ep08 "
-    let lower = trimmed.to_lowercase();
-    for prefix in ["ep", "p"] {
-        if let Some(after_p) = lower.strip_prefix(prefix) {
-            let digits = after_p.chars().take_while(|c| c.is_ascii_digit()).count();
-            if (1..=3).contains(&digits) {
-                let raw_rest = &trimmed[prefix.len() + digits..];
-                let cleaned = raw_rest
-                    .trim_start_matches(|c: char| {
-                        matches!(c, ':' | '：' | '.' | '、' | '-' | '–' | '—' | '_' | ')' | ' ')
-                    })
-                    .trim();
-                if !cleaned.is_empty() {
-                    return cleaned.to_string();
-                }
-            }
-        }
-    }
-
-    // 2. Strip leading "01 - ", "01. ", "01、", "01) ", "01_ ", "01： ", "01 "
-    let digits = trimmed.chars().take_while(|c| c.is_ascii_digit()).count();
-    if (1..=3).contains(&digits) {
-        let rest = &trimmed[digits..];
-        let trimmed_rest = rest.trim_start();
-        if let Some(after_sep) = rest
-            .strip_prefix('.')
-            .or_else(|| rest.strip_prefix('、'))
-            .or_else(|| rest.strip_prefix(')'))
-            .or_else(|| rest.strip_prefix('_'))
-            .or_else(|| rest.strip_prefix(':'))
-            .or_else(|| rest.strip_prefix('：'))
-            .or_else(|| trimmed_rest.strip_prefix('-'))
-            .or_else(|| trimmed_rest.strip_prefix('–'))
-            .or_else(|| trimmed_rest.strip_prefix('—'))
+    let d = t.bytes().take_while(u8::is_ascii_digit).count();
+    if (1..=3).contains(&d) {
+        let (rest, tr) = (&t[d..], t[d..].trim_start());
+        if let Some(a) = ['.', '、', ')', '_', ':', '：'].into_iter().find_map(|c| rest.strip_prefix(c))
+            .or_else(|| ['-', '–', '—'].into_iter().find_map(|c| tr.strip_prefix(c)))
         {
-            if !after_sep.trim().is_empty() {
-                return after_sep.trim().to_string();
-            }
+            if !a.trim().is_empty() { return a.trim(); }
         }
-        // Or "25 第一章 上" -> strip leading track number + space
-        if rest.starts_with(' ') && !trimmed_rest.is_empty() {
-            return trimmed_rest.to_string();
-        }
+        if rest.starts_with(' ') && !tr.is_empty() { return tr; }
     }
-    trimmed.to_string()
+    t
 }
 
 fn is_noise_or_topic_label(s: &str) -> bool {
     let lc = s.trim().to_lowercase();
-    let noise_keywords = [
-        "4k", "8k", "1080p", "720p", "60fps", "hi-res", "hires", "hdr", "纯享", "无损",
-        "中字", "双语", "字幕", "熟肉", "生肉", "自压", "合集", "ost", "官方", "mv", "pv",
-        "杜比", "dolby", "黑屏", "弹幕版", "完整版", "收藏级", "游番剧",
-    ];
-    noise_keywords.iter().any(|k| lc.contains(k))
+    const KW: &[&str] = &["4k", "8k", "1080p", "720p", "60fps", "hi-res", "hires", "hdr", "纯享", "无损", "中字", "双语", "字幕", "熟肉", "生肉", "自压", "合集", "ost", "官方", "mv", "pv", "杜比", "dolby", "黑屏", "弹幕版", "完整版", "收藏级", "游番剧"];
+    KW.iter().any(|k| lc.contains(k))
 }
 
-fn extract_leading_bracket_album(raw_title: &str) -> Option<String> {
-    let t = raw_title.trim();
-    if let Some(rest) = t.strip_prefix('【') {
-        if let Some((inside, _)) = rest.split_once('】') {
-            let clean = inside.trim();
-            if !clean.is_empty() && !is_noise_or_topic_label(clean) {
-                return Some(clean.to_string());
-            }
-        }
-    }
-    None
+fn extract_leading_bracket_album(raw: &str) -> Option<String> {
+    let inside = raw.trim().strip_prefix('【')?.split_once('】')?.0.trim();
+    (!inside.is_empty() && !is_noise_or_topic_label(inside)).then(|| inside.to_string())
 }
 
 fn split_artists(raw: &str) -> Vec<String> {
-    let normalized = raw
-        .replace(" feat. ", " & ")
-        .replace(" Feat. ", " & ")
-        .replace(" ft. ", " & ")
-        .replace(" × ", " & ");
-    normalized
-        .split(['/', '&', '、', ','])
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .collect()
+    if !raw.contains(['/', '&', '、', ',', '×']) && !raw.contains("feat.") && !raw.contains("Feat.") && !raw.contains("ft.") {
+        let t = raw.trim();
+        return if t.is_empty() { Vec::new() } else { vec![t.to_string()] };
+    }
+    let norm = if raw.contains("feat.") || raw.contains("Feat.") || raw.contains("ft.") || raw.contains(" × ") {
+        std::borrow::Cow::Owned(raw.replace(" feat. ", " & ").replace(" Feat. ", " & ").replace(" ft. ", " & ").replace(" × ", " & "))
+    } else {
+        std::borrow::Cow::Borrowed(raw)
+    };
+    norm.split(['/', '&', '、', ',']).map(str::trim).filter(|s| !s.is_empty()).map(str::to_string).collect()
 }
 
-fn has_unbalanced_brackets(s: &str) -> bool {
-    let mut b1 = 0i32;
-    let mut b2 = 0i32;
-    let mut b3 = 0i32;
+pub fn has_unbalanced_brackets(s: &str) -> bool {
+    let (mut b1, mut b2, mut b3) = (0i32, 0i32, 0i32);
     for ch in s.chars() {
         match ch {
-            '【' => b1 += 1,
-            '】' => b1 -= 1,
-            '(' => b2 += 1,
-            ')' => b2 -= 1,
-            '[' => b3 += 1,
-            ']' => b3 -= 1,
+            '【' => b1 += 1, '】' => { b1 -= 1; if b1 < 0 { return true; } }
+            '(' => b2 += 1, ')' => { b2 -= 1; if b2 < 0 { return true; } }
+            '[' => b3 += 1, ']' => { b3 -= 1; if b3 < 0 { return true; } }
             _ => {}
         }
     }
@@ -655,91 +531,37 @@ mod tests {
 
     #[test]
     fn parses_classic_bili_music_titles() {
-        let parser = TitleParser::from_default_with_extras(vec![], vec![]);
+        let p = TitleParser::from_default_with_extras(vec![], vec![]);
+        let r = p.parse("【4K修复】周杰伦 - 晴天 【官方完整MV】【无损音质】", &ParseContext { owner_name: "周杰伦".into(), ..Default::default() });
+        assert_eq!((r.artist_display.as_str(), r.title.as_str(), r.rule_id.as_str()), ("周杰伦", "晴天", "dash-separated"));
+        assert!(r.confidence >= 0.85 && r.tags.contains(&"4K修复".to_string()));
 
-        let p_noise = parser.parse(
-            "【4K修复】周杰伦 - 晴天 【官方完整MV】【无损音质】",
-            &ParseContext {
-                owner_name: "周杰伦".into(),
-                ..Default::default()
-            },
-        );
-        assert_eq!(p_noise.artist_display, "周杰伦");
-        assert_eq!(p_noise.title, "晴天");
-        assert_eq!(p_noise.rule_id, "dash-separated");
-        assert!(p_noise.confidence >= 0.85);
-        assert!(p_noise.tags.contains(&"4K修复".to_string()));
+        let r = p.parse("【YOASOBI】群青 (Live)", &ParseContext::default());
+        assert_eq!((r.artist_display.as_str(), r.title.as_str(), r.version.as_str(), r.rule_id.as_str()), ("YOASOBI", "群青", "Live", "bracket-artist"));
 
-        let p_bracket = parser.parse("【YOASOBI】群青 (Live)", &ParseContext::default());
-        assert_eq!(p_bracket.artist_display, "YOASOBI");
-        assert_eq!(p_bracket.title, "群青");
-        assert_eq!(p_bracket.version, "Live");
-        assert_eq!(p_bracket.rule_id, "bracket-artist");
+        let r = p.parse("千本桜 / 初音ミク", &ParseContext::default());
+        assert_eq!((r.title.as_str(), r.artist_display.as_str(), r.rule_id.as_str()), ("千本桜", "初音ミク", "vocaloid-slash"));
 
-        let p_vocaloid = parser.parse("千本桜 / 初音ミク", &ParseContext::default());
-        assert_eq!(p_vocaloid.title, "千本桜");
-        assert_eq!(p_vocaloid.artist_display, "初音ミク");
-        assert_eq!(p_vocaloid.rule_id, "vocaloid-slash");
+        let r = p.parse("【翻唱】《兰亭序》（Cover：周杰伦）", &ParseContext { owner_name: "星尘翻唱".into(), tname: "翻唱".into(), ..Default::default() });
+        assert_eq!((r.title.as_str(), r.version.as_str(), r.rule_id.as_str()), ("兰亭序", "Cover", "book-title"));
+        assert!(r.tags.iter().any(|t| t.contains("周杰伦")));
 
-        let p_cover = parser.parse(
-            "【翻唱】《兰亭序》（Cover：周杰伦）",
-            &ParseContext {
-                owner_name: "星尘翻唱".into(),
-                tname: "翻唱".into(),
-                ..Default::default()
-            },
-        );
-        assert_eq!(p_cover.title, "兰亭序");
-        assert_eq!(p_cover.version, "Cover");
-        assert_eq!(p_cover.rule_id, "book-title");
-        assert!(p_cover.tags.iter().any(|t| t.contains("周杰伦")));
-
-        let p_fallback = parser.parse(
-            "随手记录一段夜晚很安静的旋律也许能做成伴奏",
-            &ParseContext {
-                owner_name: "某UP主".into(),
-                ..Default::default()
-            },
-        );
-        assert_eq!(p_fallback.rule_id, "fallback-uploader");
-        assert!(p_fallback.confidence < 0.72);
+        let r = p.parse("随手记录一段夜晚很安静的旋律也许能做成伴奏", &ParseContext { owner_name: "某UP主".into(), ..Default::default() });
+        assert_eq!(r.rule_id, "fallback-uploader");
+        assert!(r.confidence < 0.72);
     }
 
     #[test]
     fn prefers_informative_part_name_for_multipage() {
-        let parser = TitleParser::from_default_with_extras(vec![], vec![]);
-        let p = parser.parse(
-            "【无损合集】华语经典精选50首",
-            &ParseContext {
-                owner_name: "合集搬运".into(),
-                part_name: "02. 陈奕迅 - 富士山下 (Live)".into(),
-                ..Default::default()
-            },
-        );
-        assert_eq!(p.title, "富士山下");
-        assert_eq!(p.version, "Live");
-        assert!(p.artist_display.contains("陈奕迅"));
+        let p = TitleParser::from_default_with_extras(vec![], vec![]);
+        let r = p.parse("【无损合集】华语经典精选50首", &ParseContext { owner_name: "合集搬运".into(), part_name: "02. 陈奕迅 - 富士山下 (Live)".into(), ..Default::default() });
+        assert_eq!((r.title.as_str(), r.version.as_str()), ("富士山下", "Live"));
+        assert!(r.artist_display.contains("陈奕迅"));
 
-        let p_ost = parser.parse(
-            "【影之刃零】特典音乐集·Hi-Res无损OST",
-            &ParseContext {
-                owner_name: "影之刃零".into(),
-                part_name: "02 - 今昼如昨 2026 大笛吉他曲".into(),
-                ..Default::default()
-            },
-        );
-        assert_eq!(p_ost.title, "今昼如昨 2026 大笛吉他曲");
-        assert_eq!(p_ost.rule_id, "multipage-part");
+        let r = p.parse("【影之刃零】特典音乐集·Hi-Res无损OST", &ParseContext { owner_name: "影之刃零".into(), part_name: "02 - 今昼如昨 2026 大笛吉他曲".into(), ..Default::default() });
+        assert_eq!((r.title.as_str(), r.rule_id.as_str()), ("今昼如昨 2026 大笛吉他曲", "multipage-part"));
 
-        let p_generic = parser.parse(
-            "【周杰伦】晴天",
-            &ParseContext {
-                owner_name: "某UP主".into(),
-                part_name: "P2".into(),
-                ..Default::default()
-            },
-        );
-        assert_eq!(p_generic.title, "晴天");
-        assert_eq!(p_generic.artist_display, "周杰伦");
+        let r = p.parse("【周杰伦】晴天", &ParseContext { owner_name: "某UP主".into(), part_name: "P2".into(), ..Default::default() });
+        assert_eq!((r.title.as_str(), r.artist_display.as_str()), ("晴天", "周杰伦"));
     }
 }

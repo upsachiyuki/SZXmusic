@@ -1,759 +1,227 @@
-import type { MouseEvent } from "react";
-import {
-  ArrowRightLeft,
-  Edit3,
-  Pause,
-  Play,
-  Plus,
-  Radio,
-  SkipBack,
-  SkipForward,
-  Sparkles,
-  Trash2,
-  Volume2,
-  VolumeX,
-  X,
-} from "lucide-react";
-import type { AudioQualityOption } from "@shared/ipc/tauriBridge";
-import type { CrateItem, TrackItem } from "@shared/mock/catalog";
-import type { DetailViewMode } from "./TrackDetailView";
+import { memo, useMemo, type MouseEvent } from "react";
+import { ArrowRightLeft, FolderPlus, Heart, Pause, Pencil, Play, Plus, Repeat, Repeat1, Shuffle, SkipBack, SkipForward, Sparkles, Trash2, Volume2, VolumeX } from "lucide-react";
+import { useShallow } from "zustand/react/shallow";
+import type { CrateItem, TrackItem } from "@shared/ipc/tauriBridge";
+import { usePlayerStore } from "@shared/state/playerStore";
+import { formatTime } from "@shared/utils";
 import { VinylDisc } from "./VinylDisc";
 
-export interface TurntablePanelProps {
+export { formatTime };
+
+interface TurntablePanelProps {
   crate: CrateItem;
-  cratesCount?: number;
-  currentTrack: TrackItem;
-  isPlaying: boolean;
-  positionSec: number;
-  volume: number;
-  muted: boolean;
-  preferredQuality: number;
-  availableQualities: AudioQualityOption[];
   detailOpen: boolean;
-  detailMode?: DetailViewMode;
+  detailMode: "subtitle" | "danmaku" | "info";
   isRevealLayer?: boolean;
-  mode: "radio" | "loop:all" | "loop:one";
-  streamStatus: string;
-  onTogglePlay: () => void;
-  onPrev: () => void;
-  onNext: () => void;
-  onCycleMode: () => void;
-  onSelectTrack: (track: TrackItem) => void;
-  onSeek: (sec: number) => void;
-  onSetVolume: (vol: number) => void;
-  onToggleMute: () => void;
-  onChangeQuality: (qualityId: number) => void;
-  onToggleDetail: () => void;
-  onOpenDetailMode?: (mode: DetailViewMode) => void;
-  onVerifyLiveStream: (track: TrackItem) => void;
-  onFetchRelated?: (bvid: string, seedTitle: string) => void;
-  onRequestRenameCrate?: (crate: CrateItem) => void;
-  onRequestDeleteCrate?: (crate: CrateItem) => void;
-  onRequestAddTrack?: (crate: CrateItem) => void;
-  onRequestTransferTracks?: (crate: CrateItem) => void;
-  onRemoveTrackFromCrate?: (crateId: string, trackId: string) => void;
-  onTrackContextMenu?: (e: MouseEvent<HTMLElement>, track: TrackItem, crate: CrateItem) => void;
-  onTurntableContextMenu?: (e: MouseEvent<HTMLElement>) => void;
+  onOpenDetail: (mode?: "subtitle" | "danmaku" | "info") => void;
+  onContextMenuTurntable: (e: MouseEvent) => void;
+  onContextMenuTrack: (e: MouseEvent, track: TrackItem) => void;
+  onFetchRelated: (track: TrackItem) => void;
+  onOpenAddTrack: () => void;
+  onOpenTransfer: () => void;
+  onRenameCrate: () => void;
+  onDeleteCrate: () => void;
 }
 
-export function formatTime(sec: number): string {
-  const safe = Number.isFinite(sec) ? sec : 0;
-  const s = Math.max(0, Math.floor(safe));
-  const mm = String(Math.floor(s / 60)).padStart(2, "0");
-  const ss = String(s % 60).padStart(2, "0");
-  return `${mm}:${ss}`;
-}
-
-export function TurntablePanel({
-  crate,
-  cratesCount = 2,
-  currentTrack,
-  isPlaying,
-  positionSec,
-  volume,
-  muted,
-  preferredQuality,
-  availableQualities,
-  detailOpen,
-  detailMode = "sub",
-  isRevealLayer = false,
-  mode,
-  streamStatus,
-  onTogglePlay,
-  onPrev,
-  onNext,
-  onCycleMode,
-  onSelectTrack,
-  onSeek,
-  onSetVolume,
-  onToggleMute,
-  onChangeQuality,
-  onToggleDetail,
-  onOpenDetailMode,
-  onVerifyLiveStream: _onVerifyLiveStream,
-  onFetchRelated,
-  onRequestRenameCrate,
-  onRequestDeleteCrate,
-  onRequestAddTrack,
-  onRequestTransferTracks,
-  onRemoveTrackFromCrate,
-  onTrackContextMenu,
-  onTurntableContextMenu,
-}: TurntablePanelProps) {
-  const pct =
-    currentTrack.durationSec > 0
-      ? Math.min(100, Math.max(0, (positionSec / currentTrack.durationSec) * 100))
-      : 0;
-
-  const modeDisplay =
-    mode === "loop:all" ? "顺序" : mode === "loop:one" ? "单曲" : "漫游";
-
-  // Count how many rows share the same bvid so expanded multi-P crates don't repeat P1/113 badges
-  const bvidRowCounts = new Map<string, number>();
-  for (const t of crate.tracks) {
-    bvidRowCounts.set(t.bvid, (bvidRowCounts.get(t.bvid) ?? 0) + 1);
-  }
-
+/** Isolated high-frequency subscriber (positionSec/volume/streamStatus) so tracklist has ZERO 12Hz re-renders! */
+const PlayheadBar = memo(function PlayheadBar({ durationSec, isRevealLayer }: { durationSec: number; isRevealLayer?: boolean }) {
+  const { positionSec, volume, muted, streamStatus, liveStreamActive, seek, setVolume, toggleMute } = usePlayerStore(
+    useShallow((s) => ({
+      positionSec: s.positionSec, volume: s.volume, muted: s.muted,
+      streamStatus: s.streamStatus, liveStreamActive: s.liveStreamActive,
+      seek: s.seek, setVolume: s.setVolume, toggleMute: s.toggleMute,
+    }))
+  );
   return (
-    <aside className="szx-right-pane">
-      {/* Turntable Platter (Click disc/platter to open Track Detail, or click 字/弹 directly) */}
-      <div
-        className="szx-turntable-card"
-        onClick={onToggleDetail}
-        onContextMenu={(e) => {
-          if (onTurntableContextMenu) {
-            e.preventDefault();
-            e.stopPropagation();
-            onTurntableContextMenu(e);
-          }
-        }}
-        title="点击黑胶唱盘展开/收起详情页 · 右上角「字 / 弹」直达居中字幕或弹幕瀑布流"
-        style={{
-          cursor: "pointer",
-          borderColor: detailOpen ? "var(--accent)" : undefined,
-        }}
-      >
-        <div
-          style={{
-            position: "absolute",
-            top: 12,
-            left: 14,
-            display: "flex",
-            alignItems: "center",
-            zIndex: 5,
-          }}
-        >
-          <span
-            style={{
-              width: 7,
-              height: 7,
-              borderRadius: "50%",
-              background: isPlaying ? "var(--accent)" : "var(--ink-dim)",
-              boxShadow: isPlaying ? "0 0 8px var(--accent)" : "none",
-            }}
-          />
-        </div>
-
-        {/* Top-right Calligraphic "字 / 弹" Button */}
-        <div
-          onClick={(e) => e.stopPropagation()}
-          style={{
-            position: "absolute",
-            top: 7,
-            right: 9,
-            zIndex: 6,
-            display: "inline-flex",
-            alignItems: "center",
-            height: 26,
-            padding: 2,
-            borderRadius: 999,
-            border: "1px solid var(--glass-border)",
-            background: "var(--panel-glass)",
-            boxShadow: "inset 0 1px 0 var(--specular)",
-          }}
-        >
-          <button
-            type="button"
-            onClick={() => {
-              if (detailOpen && detailMode === "sub") {
-                onToggleDetail();
-              } else {
-                onOpenDetailMode?.("sub");
-              }
-            }}
-            title="字 · 打开居中滚动字幕/歌词视图"
-            style={{
-              border: "none",
-              height: 20,
-              padding: "0 8px",
-              borderRadius: 999,
-              cursor: "pointer",
-              fontFamily: "'STKaiti', 'KaiTi', 'Songti SC', 'SimSun', var(--font-serif)",
-              fontSize: 12.5,
-              fontWeight: 700,
-              background:
-                detailOpen && detailMode === "sub" ? "var(--accent)" : "transparent",
-              color:
-                detailOpen && detailMode === "sub" ? "#faf9f5" : "var(--ink)",
-              transition: "all 160ms ease",
-            }}
-          >
-            字
-          </button>
-          <span
-            style={{
-              fontSize: 10,
-              color: "var(--ink-dim)",
-              padding: "0 1px",
-              userSelect: "none",
-              fontFamily: "var(--font-serif)",
-            }}
-          >
-            /
-          </span>
-          <button
-            type="button"
-            onClick={() => {
-              if (detailOpen && detailMode === "danmaku") {
-                onToggleDetail();
-              } else {
-                onOpenDetailMode?.("danmaku");
-              }
-            }}
-            title="弹 · 打开 B 站弹幕瀑布流视图"
-            style={{
-              border: "none",
-              height: 20,
-              padding: "0 8px",
-              borderRadius: 999,
-              cursor: "pointer",
-              fontFamily: "'STKaiti', 'KaiTi', 'Songti SC', 'SimSun', var(--font-serif)",
-              fontSize: 12.5,
-              fontWeight: 700,
-              background:
-                detailOpen && detailMode === "danmaku" ? "var(--accent)" : "transparent",
-              color:
-                detailOpen && detailMode === "danmaku" ? "#faf9f5" : "var(--ink)",
-              transition: "all 160ms ease",
-            }}
-          >
-            弹
-          </button>
-        </div>
-
-        <VinylDisc
-          size={190}
-          labelCoverUrl={currentTrack.coverUrl}
-          spinning={isPlaying}
-          spinDurationSec={1.8}
+    <div className="szx-col" style={{ gap: 6, flexShrink: 0 }}>
+      <div className="szx-row" style={{ gap: 6 }}>
+        <span className="szx-mono szx-muted" style={{ fontSize: 10.5, width: 34 }}>{formatTime(positionSec)}</span>
+        <input
+          type="range" min={0} max={Math.max(1, durationSec)} step={0.5} value={Math.min(durationSec, positionSec)}
+          readOnly={isRevealLayer} tabIndex={isRevealLayer ? -1 : undefined}
+          onChange={(e) => !isRevealLayer && seek(Number(e.target.value))}
+          style={{ flex: 1, accentColor: "var(--accent)", cursor: "pointer" }}
         />
-
-        {/* Minimal Tonearm SVG */}
-        <svg
-          className="szx-tonearm"
-          viewBox="0 0 96 165"
-          style={{
-            transform: isPlaying ? "rotate(18deg)" : "rotate(-8deg)",
-          }}
-        >
-          <circle cx="72" cy="24" r="14" fill="var(--panel)" stroke="var(--line)" strokeWidth="2" />
-          <circle cx="72" cy="24" r="5" fill="var(--accent)" />
-          <path
-            d="M72 24 L64 98 L40 134"
-            fill="none"
-            stroke="var(--ink-dim)"
-            strokeWidth="4"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          />
-          <rect
-            x="30"
-            y="128"
-            width="16"
-            height="24"
-            rx="3"
-            transform="rotate(28 38 140)"
-            fill="var(--ink)"
-          />
-        </svg>
-
-        {/* Bottom mini transport + Stream Quality Selector */}
-        <div
-          onClick={(e) => e.stopPropagation()}
-          style={{
-            position: "absolute",
-            bottom: 8,
-            left: 10,
-            right: 10,
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "space-between",
-            gap: 6,
-            zIndex: 5,
-          }}
-        >
-          <select
-            value={preferredQuality}
-            disabled={isRevealLayer}
-            tabIndex={isRevealLayer ? -1 : undefined}
-            onChange={(e) => onChangeQuality(Number(e.target.value))}
-            title={`当前：${currentTrack.qualityLabel} · ${streamStatus}`}
-            className="szx-mono"
-            style={{
-              maxWidth: 118,
-              height: 26,
-              padding: "0 6px",
-              borderRadius: 6,
-              border: "1px solid var(--glass-border)",
-              background: "var(--panel)",
-              color: "var(--ink)",
-              fontSize: 10,
-              cursor: "pointer",
-              outline: "none",
-            }}
-          >
-            {availableQualities.map((q) => (
-              <option key={q.id} value={q.id}>
-                {q.id === 0 ? `自动 (${currentTrack.qualityLabel})` : q.label}
-              </option>
-            ))}
-          </select>
-
-          <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
-            <button
-              type="button"
-              className="szx-icon-btn"
-              onClick={onPrev}
-              title="上一首 / 上一分P (Ctrl + ←)"
-              style={{ height: 28, minWidth: 28, padding: 0 }}
-            >
-              <SkipBack size={12} />
-            </button>
-            <button
-              type="button"
-              className="szx-icon-btn"
-              onClick={onTogglePlay}
-              title={isPlaying ? "暂停 (Space)" : "播放 (Space)"}
-              style={{
-                height: 28,
-                minWidth: 28,
-                padding: 0,
-                borderColor: "var(--accent)",
-                background: "var(--accent)",
-                color: "#faf9f5",
-              }}
-            >
-              {isPlaying ? <Pause size={12} /> : <Play size={12} />}
-            </button>
-            <button
-              type="button"
-              className="szx-icon-btn"
-              onClick={onNext}
-              title="下一首 / 下一分P (Ctrl + →)"
-              style={{ height: 28, minWidth: 28, padding: 0 }}
-            >
-              <SkipForward size={12} />
-            </button>
-            <button
-              type="button"
-              className="szx-icon-btn szx-mono"
-              onClick={onCycleMode}
-              title="切换播放模式（顺序连播 / 单曲循环 / 电台漫游）"
-              style={{ height: 28, fontSize: 10, padding: "0 7px" }}
-            >
-              <Radio size={11} />
-              {modeDisplay}
-            </button>
-          </div>
-        </div>
+        <span className="szx-mono szx-muted" style={{ fontSize: 10.5, width: 34, textAlign: "right" }}>{formatTime(durationSec)}</span>
       </div>
-
-      {/* Selected Crate Info + Crate Edit/Add/Delete + Seek + Volume */}
-      <div
-        style={{
-          padding: "8px 10px",
-          borderRadius: 10,
-          background: "var(--panel-glass)",
-          border: "1px solid var(--glass-border)",
-          flexShrink: 0,
-        }}
-      >
-        <div
-          style={{
-            display: "flex",
-            justifyContent: "space-between",
-            alignItems: "center",
-            gap: 6,
-            minWidth: 0,
-          }}
-        >
-          <strong
-            style={{
-              fontSize: 13,
-              overflow: "hidden",
-              textOverflow: "ellipsis",
-              whiteSpace: "nowrap",
-              minWidth: 0,
-              flex: 1,
-            }}
-            title={crate.title}
-          >
-            {crate.title}
-          </strong>
-
-          <div style={{ display: "flex", alignItems: "center", gap: 4, flexShrink: 0 }}>
-            <span
-              className="szx-mono"
-              style={{
-                fontSize: 10,
-                color: "var(--ink-dim)",
-                marginRight: 2,
-              }}
-            >
-              {crate.tracks.length} 首
-            </span>
-            {onFetchRelated && currentTrack.bvid.startsWith("BV") && (
-              <button
-                type="button"
-                className="szx-icon-btn"
-                onClick={() => onFetchRelated(currentTrack.bvid, currentTrack.title)}
-                title="拉取 B 站相似视频生成推荐黑胶箱"
-                style={{ height: 22, minWidth: 22, padding: 0 }}
-              >
-                <Sparkles size={10} />
-              </button>
-            )}
-            {onRequestAddTrack && (
-              <button
-                type="button"
-                className="szx-icon-btn szx-mono"
-                onClick={() => onRequestAddTrack(crate)}
-                title="向当前黑胶播放列表添加曲目"
-                style={{ height: 22, padding: "0 6px", fontSize: 10 }}
-              >
-                <Plus size={10} />
-                加歌
-              </button>
-            )}
-            {onRequestTransferTracks && crate.tracks.length > 0 && (
-              <button
-                type="button"
-                className="szx-icon-btn szx-mono"
-                onClick={() => onRequestTransferTracks(crate)}
-                title="一键批量转移当前黑胶或分 P 合集到其他黑胶"
-                style={{ height: 22, padding: "0 6px", fontSize: 10 }}
-              >
-                <ArrowRightLeft size={10} />
-                转移
-              </button>
-            )}
-            {onRequestRenameCrate && (
-              <button
-                type="button"
-                className="szx-icon-btn"
-                onClick={() => onRequestRenameCrate(crate)}
-                title="自定义此黑胶名称"
-                style={{ height: 22, minWidth: 22, padding: 0 }}
-              >
-                <Edit3 size={10} />
-              </button>
-            )}
-            {onRequestDeleteCrate && cratesCount > 1 && (
-              <button
-                type="button"
-                className="szx-icon-btn"
-                onClick={() => onRequestDeleteCrate(crate)}
-                title="删除此黑胶唱片箱"
-                style={{ height: 22, minWidth: 22, padding: 0, color: "var(--warn)" }}
-              >
-                <Trash2 size={10} />
-              </button>
-            )}
-          </div>
-        </div>
-
-        {/* Seek Bar */}
-        <div
-          style={{
-            marginTop: 7,
-            display: "flex",
-            alignItems: "center",
-            gap: 8,
-          }}
-        >
-          <span className="szx-mono" style={{ fontSize: 10, color: "var(--ink-dim)" }}>
-            {formatTime(positionSec)}
-          </span>
-          <input
-            type="range"
-            min={0}
-            max={Math.max(1, currentTrack.durationSec)}
-            value={Math.floor(positionSec)}
-            readOnly={isRevealLayer}
-            tabIndex={isRevealLayer ? -1 : undefined}
-            onChange={(e) => onSeek(Number(e.target.value))}
-            aria-label="播放进度"
-            style={{
-              flex: 1,
-              accentColor: "var(--accent)",
-              height: 4,
-              cursor: "pointer",
-            }}
-          />
-          <span className="szx-mono" style={{ fontSize: 10, color: "var(--ink-dim)" }}>
-            {formatTime(currentTrack.durationSec)}
-          </span>
-        </div>
-
-        {/* Volume Bar */}
-        <div
-          style={{
-            marginTop: 5,
-            display: "flex",
-            alignItems: "center",
-            gap: 6,
-          }}
-        >
-          <button
-            type="button"
-            onClick={onToggleMute}
-            title={muted || volume === 0 ? "取消静音 (M)" : "静音 (M)"}
-            style={{
-              border: "none",
-              background: "transparent",
-              color: muted || volume === 0 ? "var(--warn)" : "var(--ink-dim)",
-              padding: 0,
-              cursor: "pointer",
-              display: "inline-flex",
-              alignItems: "center",
-            }}
-          >
+      <div className="szx-between">
+        <div className="szx-row" style={{ gap: 5, width: 112 }}>
+          <button type="button" className="szx-icon-btn" style={{ width: 24, height: 24, padding: 0 }} onClick={toggleMute} title={muted ? "取消静音 (M)" : "静音 (M)"}>
             {muted || volume === 0 ? <VolumeX size={13} /> : <Volume2 size={13} />}
           </button>
           <input
-            type="range"
-            min={0}
-            max={100}
-            value={muted ? 0 : volume}
-            readOnly={isRevealLayer}
-            tabIndex={isRevealLayer ? -1 : undefined}
-            onChange={(e) => onSetVolume(Number(e.target.value))}
-            aria-label="音量控制"
-            title="调节音量 (↑ / ↓)"
-            style={{
-              flex: 1,
-              accentColor: "var(--accent)",
-              height: 3,
-              cursor: "pointer",
-            }}
+            type="range" min={0} max={100} value={volume}
+            readOnly={isRevealLayer} tabIndex={isRevealLayer ? -1 : undefined}
+            onChange={(e) => !isRevealLayer && setVolume(Number(e.target.value))}
+            style={{ width: 76, accentColor: "var(--accent)", cursor: "pointer" }}
           />
-          <span
-            className="szx-mono"
-            style={{ fontSize: 10, color: "var(--ink-dim)", minWidth: 28, textAlign: "right" }}
-          >
-            {muted ? "静音" : `${volume}%`}
-          </span>
+        </div>
+        <span className="szx-mono szx-ellipsis" style={{ fontSize: 10, color: liveStreamActive ? "var(--accent)" : "var(--ink-dim)", maxWidth: 195 }} title={streamStatus}>
+          {streamStatus}
+        </span>
+      </div>
+    </div>
+  );
+});
+
+const TrackRowProgress = memo(function TrackRowProgress({ durationSec }: { durationSec: number }) {
+  const pos = usePlayerStore((s) => s.positionSec);
+  const pct = Math.min(100, Math.max(0, (pos / Math.max(1, durationSec)) * 100));
+  return (
+    <div style={{ position: "absolute", left: 0, bottom: 0, height: 2, width: `${pct}%`, background: "var(--accent)", borderRadius: 2, pointerEvents: "none" }} />
+  );
+});
+
+export const TurntablePanel = memo(function TurntablePanel({
+  crate, detailOpen, detailMode, isRevealLayer, onOpenDetail,
+  onContextMenuTurntable, onContextMenuTrack, onFetchRelated,
+  onOpenAddTrack, onOpenTransfer, onRenameCrate, onDeleteCrate,
+}: TurntablePanelProps) {
+  const {
+    currentTrack, isPlaying, mode, likedIds, preferredQuality, availableQualities,
+    playTrack, togglePlay, stepTrack, cycleMode, toggleLike, setPreferredQuality, removeTrackFromCrate,
+  } = usePlayerStore(
+    useShallow((s) => ({
+      currentTrack: s.currentTrack, isPlaying: s.isPlaying, mode: s.mode, likedIds: s.likedIds,
+      preferredQuality: s.preferredQuality, availableQualities: s.availableQualities,
+      playTrack: s.playTrack, togglePlay: s.togglePlay, stepTrack: s.stepTrack, cycleMode: s.cycleMode,
+      toggleLike: s.toggleLike, setPreferredQuality: s.setPreferredQuality, removeTrackFromCrate: s.removeTrackFromCrate,
+    }))
+  );
+
+  const isLiked = likedIds.includes(currentTrack.id);
+  const bvidCounts = useMemo(() => {
+    const m = new Map<string, number>();
+    for (const t of crate.tracks) m.set(t.bvid, (m.get(t.bvid) ?? 0) + 1);
+    return m;
+  }, [crate.tracks]);
+
+  return (
+    <aside className="szx-right-pane">
+      {/* Turntable + Tonearm + Calligraphic 字/弹 Pill */}
+      <div className="szx-turntable-card" onContextMenu={(e) => { e.preventDefault(); onContextMenuTurntable(e); }}>
+        <div className="szx-zidan-pill" style={{ position: "absolute", top: 10, right: 10, zIndex: 6 }}>
+          <button type="button" className={detailOpen && detailMode === "subtitle" ? "is-active" : ""} onClick={() => onOpenDetail("subtitle")}>字</button>
+          <span style={{ opacity: 0.35, fontSize: 11 }}>/</span>
+          <button type="button" className={detailOpen && detailMode === "danmaku" ? "is-active" : ""} onClick={() => onOpenDetail("danmaku")}>弹</button>
+        </div>
+
+        <div onClick={() => onOpenDetail("subtitle")} style={{ cursor: "pointer" }} title="点击打开字幕/弹幕与曲目详情">
+          <VinylDisc coverUrl={currentTrack.coverUrl} size={184} spinning={isPlaying} />
+        </div>
+
+        <svg className="szx-tonearm" viewBox="0 0 96 165" style={{ transform: isPlaying ? "rotate(18deg)" : "rotate(0deg)" }}>
+          <circle cx="72" cy="24" r="14" fill="var(--panel)" stroke="var(--accent)" strokeWidth="2" />
+          <circle cx="72" cy="24" r="4" fill="var(--accent)" />
+          <path d="M72 24 L56 122 L38 144" fill="none" stroke="var(--ink)" strokeWidth="3.2" strokeLinecap="round" strokeLinejoin="round" />
+          <rect x="31" y="138" width="12" height="18" rx="3" transform="rotate(32 37 147)" fill="var(--accent)" />
+        </svg>
+
+        <div className="szx-mono" style={{ position: "absolute", left: 10, bottom: 8, fontSize: 10, color: "var(--ink-dim)" }}>
+          {currentTrack.bpm} BPM · {currentTrack.musicalKey}
+        </div>
+        <select
+          className="szx-select szx-mono"
+          style={{ position: "absolute", right: 10, bottom: 6, width: "auto", padding: "2px 6px", fontSize: 10 }}
+          value={preferredQuality}
+          disabled={isRevealLayer}
+          onChange={(e) => setPreferredQuality(Number(e.target.value))}
+          title="切换音质"
+        >
+          <option value={0}>自动 ({currentTrack.qualityLabel})</option>
+          {availableQualities.map((q) => <option key={q.id} value={q.id}>{q.label}</option>)}
+          {availableQualities.length === 0 && (
+            <>
+              <option value={30280}>192K AAC</option>
+              <option value={30232}>132K AAC</option>
+              <option value={30251}>Hi-Res FLAC</option>
+            </>
+          )}
+        </select>
+      </div>
+
+      {/* Now Playing Info + Transport */}
+      <div className="szx-between" style={{ flexShrink: 0 }}>
+        <div style={{ minWidth: 0, flex: 1 }}>
+          <div className="szx-ellipsis" style={{ fontSize: 14, fontWeight: 700, cursor: "pointer" }} onClick={() => onOpenDetail("info")}>
+            {currentTrack.title}
+          </div>
+          <div className="szx-ellipsis szx-muted">{currentTrack.artist} · {currentTrack.bvid}{currentTrack.page > 1 ? ` · P${currentTrack.page}` : ""}</div>
+        </div>
+        <div className="szx-row" style={{ gap: 4 }}>
+          <button type="button" className="szx-icon-btn" style={{ width: 28, height: 28, padding: 0, color: isLiked ? "var(--accent)" : undefined }} onClick={() => toggleLike()} title="红心收藏 (L)">
+            <Heart size={14} fill={isLiked ? "currentColor" : "none"} />
+          </button>
+          <button type="button" className="szx-icon-btn" style={{ width: 28, height: 28, padding: 0 }} onClick={() => stepTrack(-1)} title="上一首 (Ctrl+←)"><SkipBack size={14} /></button>
+          <button type="button" className="szx-icon-btn szx-btn-accent" style={{ width: 32, height: 32, padding: 0 }} onClick={togglePlay} title="播放/暂停 (Space)">
+            {isPlaying ? <Pause size={15} /> : <Play size={15} />}
+          </button>
+          <button type="button" className="szx-icon-btn" style={{ width: 28, height: 28, padding: 0 }} onClick={() => stepTrack(1)} title="下一首 (Ctrl+→)"><SkipForward size={14} /></button>
+          <button type="button" className="szx-icon-btn" style={{ width: 28, height: 28, padding: 0 }} onClick={cycleMode} title={`播放模式: ${mode}`}>
+            {mode === "radio" ? <Shuffle size={13} /> : mode === "loop:one" ? <Repeat1 size={13} /> : <Repeat size={13} />}
+          </button>
         </div>
       </div>
 
-      {/* Terminal Monospace Tracklist */}
-      <div
-        data-liquid-scroll="tracklist"
-        className="szx-mono"
-        style={{
-          flex: 1,
-          overflowY: "auto",
-          display: "flex",
-          flexDirection: "column",
-          gap: 3,
-          paddingRight: 2,
-        }}
-      >
+      <PlayheadBar durationSec={currentTrack.durationSec} isRevealLayer={isRevealLayer} />
+
+      {/* Crate Header & Actions */}
+      <div className="szx-between" style={{ paddingTop: 4, borderTop: "1px solid var(--line)", flexShrink: 0 }}>
+        <div style={{ minWidth: 0, flex: 1 }}>
+          <div className="szx-ellipsis" style={{ fontSize: 12.5, fontWeight: 600 }}>{crate.title}</div>
+          <div className="szx-muted szx-mono">{crate.tracks.length} 首 · {crate.subtitle}</div>
+        </div>
+        <div className="szx-row" style={{ gap: 4 }}>
+          <button type="button" className="szx-icon-btn" style={{ width: 26, height: 26, padding: 0 }} onClick={() => onFetchRelated(currentTrack)} title="生成相似黑胶箱"><Sparkles size={12} /></button>
+          <button type="button" className="szx-icon-btn" style={{ width: 26, height: 26, padding: 0 }} onClick={onOpenAddTrack} title="添加曲目到此黑胶"><Plus size={13} /></button>
+          <button type="button" className="szx-icon-btn" style={{ width: 26, height: 26, padding: 0 }} onClick={onOpenTransfer} title="转移/复制到其他黑胶"><ArrowRightLeft size={12} /></button>
+          <button type="button" className="szx-icon-btn" style={{ width: 26, height: 26, padding: 0 }} onClick={onRenameCrate} title="重命名黑胶"><Pencil size={12} /></button>
+          <button type="button" className="szx-icon-btn" style={{ width: 26, height: 26, padding: 0, color: "var(--warn)" }} onClick={onDeleteCrate} title="删除黑胶"><Trash2 size={12} /></button>
+        </div>
+      </div>
+
+      {/* Scrollable Tracklist (does NOT re-render on 12Hz telemetry!) */}
+      <div data-liquid-scroll="turntable-tracks" style={{ flex: 1, minHeight: 0, overflowY: "auto", display: "flex", flexDirection: "column", gap: 3 }}>
         {crate.tracks.length === 0 ? (
-          <div
-            style={{
-              padding: "24px 12px",
-              textAlign: "center",
-              color: "var(--ink-dim)",
-              fontSize: 11,
-              border: "1px dashed var(--line)",
-              borderRadius: 10,
-              display: "flex",
-              flexDirection: "column",
-              alignItems: "center",
-              gap: 8,
-            }}
-          >
-            <span>当前黑胶播放列表为空</span>
-            {onRequestAddTrack && (
-              <button
-                type="button"
-                className="szx-icon-btn szx-mono"
-                onClick={() => onRequestAddTrack(crate)}
-                style={{ fontSize: 11, borderColor: "var(--accent)", color: "var(--accent)" }}
-              >
-                <Plus size={12} />
-                添加曲目到此黑胶
-              </button>
-            )}
+          <div className="szx-col szx-muted" style={{ alignItems: "center", justifyContent: "center", padding: 24, textAlign: "center" }}>
+            <FolderPlus size={20} />
+            <span>此黑胶箱暂无曲目</span>
+            <button type="button" className="szx-btn szx-btn-sm" onClick={onOpenAddTrack}>添加曲目</button>
           </div>
-        ) : (
-          crate.tracks.map((trk, idx) => {
-            const isCurrent = trk.id === currentTrack.id;
-            const totalPages = trk.pages?.length ?? 0;
-            const hasExpandedSiblingRows = (bvidRowCounts.get(trk.bvid) ?? 0) > 1;
-            const activePageNo =
-              isCurrent && currentTrack.bvid === trk.bvid
-                ? currentTrack.page
-                : trk.page;
-            const matchedPagePart =
-              trk.pages?.find((p) => p.page === (hasExpandedSiblingRows ? trk.page : activePageNo))
-                ?.part?.trim() ?? "";
-            const cleanedPagePart = matchedPagePart
-              .replace(/^(?:p|ep)\s*0*\d{1,3}[\s.:：\-–—_)]*/i, "")
-              .replace(/^\d{1,3}(?:[.)、_:：]|\s*[-–—])\s*/, "")
-              .trim();
-            const displayTitle =
-              !hasExpandedSiblingRows &&
-              isCurrent &&
-              currentTrack.bvid === trk.bvid &&
-              totalPages > 1 &&
-              activePageNo !== trk.page &&
-              cleanedPagePart &&
-              cleanedPagePart !== trk.rawTitle?.trim()
-                ? cleanedPagePart
-                : trk.title;
-            const showPageBadge = totalPages > 1 || trk.page > 1;
-            const showArtist =
-              Boolean(trk.artist) &&
-              trk.artist !== "未知艺人" &&
-              trk.artist !== crate.title;
-            return (
-              <div
-                key={trk.id}
-                className={`szx-track-row ${isCurrent ? "is-current" : ""}`}
-                onClick={() => onSelectTrack(trk)}
-                onContextMenu={(e) => {
-                  if (onTrackContextMenu) {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    onTrackContextMenu(e, trk, crate);
-                  }
-                }}
-                style={trk.isInvalid ? { opacity: 0.48 } : undefined}
-                title={
-                  trk.isInvalid
-                    ? "原 B 站视频已失效，但本地保留歌名/艺人记录"
-                    : `${displayTitle} · P${trk.page}${totalPages > 1 ? `/${totalPages}` : ""}（原题：${trk.rawTitle}，右键打开菜单）`
-                }
-              >
-                <span style={{ color: isCurrent ? "var(--accent)" : "var(--ink-dim)" }}>
-                  {isCurrent ? "▶" : String(idx + 1).padStart(2, "0")}
-                </span>
-                <div style={{ minWidth: 0 }}>
-                  <div
-                    style={{
-                      display: "flex",
-                      alignItems: "center",
-                      gap: 5,
-                      minWidth: 0,
-                    }}
-                  >
-                    <span
-                      style={{
-                        overflow: "hidden",
-                        textOverflow: "ellipsis",
-                        whiteSpace: "nowrap",
-                        fontWeight: isCurrent ? 600 : 400,
-                        textDecoration: trk.isInvalid ? "line-through" : undefined,
-                      }}
-                    >
-                      {showArtist ? `${displayTitle} — ${trk.artist}` : displayTitle}
-                    </span>
-                    {showPageBadge && (
-                      <span
-                        style={{
-                          flexShrink: 0,
-                          fontSize: 9,
-                          padding: "0 4px",
-                          borderRadius: 4,
-                          background: !hasExpandedSiblingRows || isCurrent ? "var(--accent-soft)" : "transparent",
-                          color: !hasExpandedSiblingRows || isCurrent ? "var(--accent)" : "var(--ink-dim)",
-                          border:
-                            !hasExpandedSiblingRows || isCurrent
-                              ? "1px solid var(--accent)"
-                              : "1px solid var(--line)",
-                        }}
-                        title={
-                          hasExpandedSiblingRows
-                            ? `多P分集：第 ${trk.page}${totalPages > 1 ? `/${totalPages}` : ""} P`
-                            : `多P合集视频：当前第 ${activePageNo}/${totalPages} P，按顺序自动连播`
-                        }
-                      >
-                        {!hasExpandedSiblingRows && totalPages > 1
-                          ? `P${activePageNo}/${totalPages}`
-                          : `P${trk.page}`}
-                      </span>
-                    )}
-                    {trk.isInvalid && (
-                      <span
-                        style={{
-                          flexShrink: 0,
-                          fontSize: 9,
-                          padding: "0 4px",
-                          borderRadius: 4,
-                          color: "var(--warn)",
-                          border: "1px solid var(--warn)",
-                        }}
-                      >
-                        已失效
-                      </span>
-                    )}
-                  </div>
-                  {isCurrent && (
-                    <div
-                      style={{
-                        marginTop: 3,
-                        height: 2,
-                        width: "100%",
-                        background: "var(--line)",
-                        borderRadius: 99,
-                        overflow: "hidden",
-                      }}
-                    >
-                      <div
-                        style={{
-                          height: "100%",
-                          width: `${pct}%`,
-                          background: "var(--accent)",
-                        }}
-                      />
-                    </div>
-                  )}
+        ) : crate.tracks.map((t, idx) => {
+          const isCur = t.id === currentTrack.id;
+          const multiP = (t.pages?.length ?? 0) > 1 || (bvidCounts.get(t.bvid) ?? 0) > 1 || t.page > 1;
+          return (
+            <div
+              key={t.id}
+              className={`szx-track-row ${isCur ? "is-current" : ""}`}
+              style={{ position: "relative", opacity: t.isInvalid ? 0.5 : 1 }}
+              onClick={() => !t.isInvalid && playTrack(t, crate.id)}
+              onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); onContextMenuTrack(e, t); }}
+            >
+              <span className="szx-mono szx-muted" style={{ fontSize: 11 }}>{String(idx + 1).padStart(2, "0")}</span>
+              <div style={{ minWidth: 0 }}>
+                <div className="szx-ellipsis" style={{ textDecoration: t.isInvalid ? "line-through" : undefined, fontWeight: isCur ? 600 : 400 }}>
+                  {t.title}
                 </div>
-                <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
-                  <span style={{ color: isCurrent ? "var(--accent)" : "var(--ink-dim)" }}>
-                    {formatTime(trk.durationSec)}
-                  </span>
-                  {onRemoveTrackFromCrate && (
-                    <button
-                      type="button"
-                      className="szx-track-remove-btn"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onRemoveTrackFromCrate(crate.id, trk.id);
-                      }}
-                      title="从当前黑胶播放列表移除此曲目"
-                    >
-                      <X size={11} />
-                    </button>
-                  )}
+                <div className="szx-ellipsis szx-muted" style={{ fontSize: 10.5 }}>
+                  {t.artist}{multiP ? ` · P${t.page || 1}` : ""}{t.isInvalid ? " · 已失效" : ""}
                 </div>
               </div>
-            );
-          })
-        )}
+              <div className="szx-row" style={{ gap: 4 }}>
+                <span className="szx-mono szx-muted" style={{ fontSize: 10.5 }}>{formatTime(t.durationSec)}</span>
+                <button
+                  type="button" className="szx-track-remove-btn" title="移出此黑胶"
+                  onClick={(e) => { e.stopPropagation(); void removeTrackFromCrate(crate.id, t.id); }}
+                >
+                  <Trash2 size={12} />
+                </button>
+              </div>
+              {isCur && <TrackRowProgress durationSec={t.durationSec} />}
+            </div>
+          );
+        })}
       </div>
     </aside>
   );
-}
+});

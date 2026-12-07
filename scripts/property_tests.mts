@@ -2,7 +2,10 @@ import assert from "node:assert/strict";
 import { computeLiquidClipPath } from "../src/shared/liquid-theme/liquidPath.ts";
 import { WebAudioLiquidSound } from "../src/shared/liquid-theme/liquidAudio.ts";
 import { loadPersistedSoundPrefs, loadPersistedTheme, savePersistedSoundPrefs, savePersistedTheme } from "../src/shared/liquid-theme/themePersistence.ts";
-import { findActiveLyricIndex, formatTime, inferSortLetter, isInstrumentalTrack } from "../src/shared/utils.ts";
+import {
+  clampResumePosition, createShuffledOrder, findActiveLyricIndex, formatPlayModeLabel,
+  formatTime, inferSortLetter, isInstrumentalTrack, normalizePlayMode, pickNextShuffleTrack,
+} from "../src/shared/utils.ts";
 
 // Seeded xorshift32 PRNG for deterministic, reproducible property testing
 function makeRng(seed: number) {
@@ -136,4 +139,59 @@ for (let i = 0; i < 100; i++) {
   assert.equal(loadPersistedTheme("prop-thm", "light"), mode);
 }
 
-console.log("frontend_property_tests: ALL PASSED (1,500+ randomized cases)");
+// 5. Per-vinyl shuffle invariants: strictly inside vinyl, full-cycle coverage without repeats, zero cycle-boundary repeat
+assert.equal(normalizePlayMode("radio"), "shuffle");
+assert.equal(normalizePlayMode("shuffle"), "shuffle");
+assert.equal(normalizePlayMode("loop:all"), "loop:all");
+assert.equal(normalizePlayMode("loop:one"), "loop:one");
+assert.equal(normalizePlayMode("unknown"), "shuffle");
+assert.equal(formatPlayModeLabel("shuffle"), "黑胶内随机");
+
+for (let n = 1; n <= 16; n++) {
+  const ids = Array.from({ length: n }, (_, i) => `trk-${i}`);
+  let cur = ids[0];
+  let deck: string[] = [];
+  const seenFirstCycle = new Set<string>([cur]);
+  for (let step = 0; step < Math.max(1, n - 1); step++) {
+    const res = pickNextShuffleTrack(ids, cur, deck, rng);
+    assert.ok(res.nextId && ids.includes(res.nextId), "shuffled track escaped active vinyl");
+    if (n > 1) {
+      assert.notEqual(res.nextId, cur, `immediate repeat on n=${n}`);
+      assert.ok(!seenFirstCycle.has(res.nextId), `duplicate within single cycle on n=${n}`);
+    }
+    seenFirstCycle.add(res.nextId);
+    cur = res.nextId;
+    deck = res.nextDeck;
+  }
+  assert.equal(seenFirstCycle.size, n, `full cycle did not cover all ${n} tracks`);
+  // Cycle boundary: reshuffling must NEVER immediately repeat `cur` when n > 1
+  for (let extra = 0; extra < 6; extra++) {
+    const res = pickNextShuffleTrack(ids, cur, deck, rng);
+    assert.ok(res.nextId && ids.includes(res.nextId));
+    if (n > 1) assert.notEqual(res.nextId, cur, `cycle boundary repeat on n=${n}`);
+    cur = res.nextId;
+    deck = res.nextDeck;
+  }
+}
+
+// Deleted/invalid tracks inside stale deck are pruned gracefully
+const pruned = pickNextShuffleTrack(["a", "b", "c"], "a", ["deleted-1", "deleted-2", "b"], rng);
+assert.equal(pruned.nextId, "b");
+const orderCheck = createShuffledOrder(["x", "y", "z"], "x", rng);
+assert.equal(orderCheck.length, 3);
+assert.notEqual(orderCheck[0], "x");
+
+// 6. Resume position clamping invariants (200 randomized cases)
+for (let i = 0; i < 200; i++) {
+  const dur = i % 15 === 0 ? NaN : i % 11 === 0 ? 2 : randRange(0, 600);
+  const pos = i % 13 === 0 ? NaN : i % 17 === 0 ? Infinity : randRange(-20, 650);
+  const clamped = clampResumePosition(pos, dur);
+  assert.ok(Number.isFinite(clamped) && clamped >= 0, `invalid clamped pos: ${clamped}`);
+  if (!Number.isFinite(dur) || dur <= 3 || !Number.isFinite(pos) || pos <= 0 || pos >= dur - 2.5) {
+    assert.equal(clamped, 0);
+  } else {
+    assert.ok(clamped < dur);
+  }
+}
+
+console.log("frontend_property_tests: ALL PASSED (1,800+ randomized cases)");

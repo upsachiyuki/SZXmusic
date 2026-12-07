@@ -1,7 +1,7 @@
 import { memo, useEffect, useMemo, useRef } from "react";
 import { ArrowLeft, Heart, Layers, MessageSquare, Sparkles } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
-import type { LyricLineItem, TrackItem } from "@shared/ipc/tauriBridge";
+import type { LyricLineItem } from "@shared/ipc/tauriBridge";
 import { isTauriRuntime } from "@shared/ipc/tauriBridge";
 import { usePlayerStore } from "@shared/state/playerStore";
 import { findActiveLyricIndex, formatTime } from "@shared/utils";
@@ -13,22 +13,6 @@ interface TrackDetailViewProps {
   isRevealLayer?: boolean;
   onModeChange: (m: DetailViewMode) => void;
   onBack: () => void;
-}
-
-function buildFallbackSubtitles(track: TrackItem): LyricLineItem[] {
-  return [
-    { timeSec: 0, endSec: 6, text: `《${track.title}》 — ${track.artist}`, subText: "演示/本地回退视图", kind: "fallback" },
-    { timeSec: 6, endSec: 18, text: "已优先检查视频原 CC 字幕与外部对齐歌词", subText: track.bvid, kind: "fallback" },
-    { timeSec: 18, endSec: Math.max(30, track.durationSec), text: "在桌面端播放 B 站音源时将自动拉取实时字幕与弹幕", subText: null, kind: "fallback" },
-  ];
-}
-
-function buildFallbackDanmaku(track: TrackItem): LyricLineItem[] {
-  return [
-    { timeSec: 2, endSec: 6, text: `循环播放《${track.title}》中`, subText: "弹幕预览", kind: "danmaku" },
-    { timeSec: 10, endSec: 14, text: `${track.artist} 现场太稳了`, subText: "弹幕预览", kind: "danmaku" },
-    { timeSec: 22, endSec: 26, text: "磨砂玻璃黑胶氛围拉满", subText: "弹幕预览", kind: "danmaku" },
-  ];
 }
 
 /** Isolated lyric scroller so only lyric highlighting updates at 12Hz (never re-fetches or re-renders header/pages). */
@@ -119,8 +103,8 @@ export const TrackDetailView = memo(function TrackDetailView({ mode, isRevealLay
     void fetchTrackLyrics(currentTrack.bvid, currentTrack.cid, currentTrack.title, currentTrack.artist);
   }, [currentTrack.bvid, currentTrack.cid, currentTrack.title, currentTrack.artist, fetchTrackLyrics, isRevealLayer, trackLyrics?.bvid, trackLyrics?.cid]);
 
-  const lines = trackLyrics?.lines.length ? trackLyrics.lines : buildFallbackSubtitles(currentTrack);
-  const danmaku = trackLyrics?.danmaku.length ? trackLyrics.danmaku : buildFallbackDanmaku(currentTrack);
+  const lines = trackLyrics?.lines ?? [];
+  const danmaku = trackLyrics?.danmaku ?? [];
   const pages = trackLyrics?.pages.length ? trackLyrics.pages : (currentTrack.pages ?? []);
   const isLiked = likedIds.includes(currentTrack.id);
 
@@ -155,18 +139,17 @@ export const TrackDetailView = memo(function TrackDetailView({ mode, isRevealLay
       </div>
 
       {lyricsLoading && !trackLyrics && (
-        <div className="szx-muted szx-mono" style={{ textAlign: "center", padding: 12 }}>正在并行拉取 B 站字幕、歌词与弹幕分片...</div>
+        <div className="szx-muted szx-mono" style={{ textAlign: "center", padding: 12 }}>正在加载歌词与弹幕...</div>
       )}
 
-      {mode === "subtitle" && <SyncedLyricBody lines={lines} onSeek={seek} />}
-      {mode === "danmaku" && <DanmakuWaterfall items={danmaku} onSeek={seek} />}
+      {mode === "subtitle" && (lines.length > 0 ? <SyncedLyricBody lines={lines} onSeek={seek} /> : <div className="szx-muted" style={{ flex: 1, display: "flex", alignItems: "center", justifyContent: "center" }}>暂无字幕或歌词</div>)}
+      {mode === "danmaku" && (danmaku.length > 0 ? <DanmakuWaterfall items={danmaku} onSeek={seek} /> : <div className="szx-muted" style={{ flex: 1, display: "flex", alignItems: "center", justifyContent: "center" }}>暂无弹幕</div>)}
       {mode === "info" && (
         <div data-liquid-scroll="detail-info" className="szx-col" style={{ flex: 1, minHeight: 0, overflowY: "auto", padding: "4px 4px 12px" }}>
           <div className="szx-card">
-            <div className="szx-row"><Sparkles size={14} color="var(--accent)" /><strong>曲目元信息</strong></div>
-            <div className="szx-muted szx-mono">原视频标题：{trackLyrics?.title || currentTrack.rawTitle || currentTrack.title}</div>
-            <div className="szx-muted szx-mono">BV：{currentTrack.bvid} · CID：{currentTrack.cid ?? 0} · P{currentTrack.page || 1} · {currentTrack.version}</div>
-            <div className="szx-muted szx-mono">音质：{currentTrack.qualityLabel} · {currentTrack.bpm} BPM · {currentTrack.musicalKey} · 能量 {currentTrack.energy}/5</div>
+            <div className="szx-row"><Sparkles size={14} color="var(--accent)" /><strong>曲目信息</strong></div>
+            <div className="szx-muted">原视频标题：{trackLyrics?.title || currentTrack.rawTitle || currentTrack.title}</div>
+            <div className="szx-muted szx-mono">{currentTrack.bvid} · P{currentTrack.page || 1} · {currentTrack.qualityLabel}</div>
             {trackLyrics?.description && <div style={{ fontSize: 12, lineHeight: 1.5, whiteSpace: "pre-wrap", color: "var(--ink-dim)" }}>{trackLyrics.description}</div>}
           </div>
           {pages.length > 1 && (

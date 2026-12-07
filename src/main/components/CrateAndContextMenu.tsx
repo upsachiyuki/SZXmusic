@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { ArrowRightLeft, Copy, Disc3, FolderPlus, Heart, Layers, Pause, Pencil, Play, Plus, RefreshCw, Sparkles, Trash2, X } from "lucide-react";
+import { ArrowRightLeft, Copy, Disc3, FolderPlus, Heart, Layers, Pause, Pencil, Play, Plus, RefreshCw, Shuffle, Sparkles, Trash2, X } from "lucide-react";
 import { GlassPanel } from "@shared/glass/GlassPanel";
 import type { CrateItem, TrackItem } from "@shared/ipc/tauriBridge";
 import { isTauriRuntime } from "@shared/ipc/tauriBridge";
@@ -23,6 +23,7 @@ interface ContextMenuOverlayProps {
   likedIds: string[];
   onClose: () => void;
   onSelectAndPlayCrate: (crate: CrateItem) => void;
+  onShufflePlayCrate: (crate: CrateItem) => void;
   onPlayTrack: (track: TrackItem, crateId: string) => void;
   onTogglePlay: () => void;
   onToggleLike: (trackId: string) => void;
@@ -37,7 +38,7 @@ interface ContextMenuOverlayProps {
 }
 
 export function ContextMenuOverlay({
-  menu, crates, isPlaying, likedIds, onClose, onSelectAndPlayCrate, onPlayTrack,
+  menu, crates, isPlaying, likedIds, onClose, onSelectAndPlayCrate, onShufflePlayCrate, onPlayTrack,
   onTogglePlay, onToggleLike, onOpenDetail, onOpenModal, onDeleteCrate,
   onRemoveTrack, onAddTrackToCrate, onFetchRelated, onSyncNow, onToggleTheme,
 }: ContextMenuOverlayProps) {
@@ -60,7 +61,8 @@ export function ContextMenuOverlay({
       <GlassPanel dense radius={11} refractRim={false} style={{ padding: 6 }}>
         {menu.kind === "crate" && (
           <>
-            <button type="button" className="szx-menu-item" onClick={() => run(() => onSelectAndPlayCrate(menu.crate))}><Play size={13} />打开并播放此黑胶</button>
+            <button type="button" className="szx-menu-item" onClick={() => run(() => onSelectAndPlayCrate(menu.crate))}><Play size={13} />打开并续播此黑胶</button>
+            <button type="button" className="szx-menu-item" onClick={() => run(() => onShufflePlayCrate(menu.crate))}><Shuffle size={13} />黑胶内随机播放</button>
             <button type="button" className="szx-menu-item" onClick={() => run(() => onOpenModal({ kind: "add-track", crate: menu.crate }))}><Plus size={13} />添加曲目到此黑胶</button>
             <button type="button" className="szx-menu-item" onClick={() => run(() => onOpenModal({ kind: "transfer", fromCrate: menu.crate, label: `整箱 · ${menu.crate.title}` }))}><ArrowRightLeft size={13} />转移 / 复制整箱曲目</button>
             <button type="button" className="szx-menu-item" onClick={() => run(() => onOpenModal({ kind: "rename", crate: menu.crate }))}><Pencil size={13} />重命名黑胶</button>
@@ -104,8 +106,8 @@ export function ContextMenuOverlay({
         {menu.kind === "turntable" && (
           <>
             <button type="button" className="szx-menu-item" onClick={() => run(onTogglePlay)}>{isPlaying ? <Pause size={13} /> : <Play size={13} />}{isPlaying ? "暂停播放" : "继续播放"}</button>
-            <button type="button" className="szx-menu-item" onClick={() => run(() => onOpenDetail("subtitle"))}><Disc3 size={13} />展开楷体字幕视图</button>
-            <button type="button" className="szx-menu-item" onClick={() => run(() => onOpenDetail("danmaku"))}><Sparkles size={13} />展开时间轴弹幕</button>
+            <button type="button" className="szx-menu-item" onClick={() => run(() => onOpenDetail("subtitle"))}><Disc3 size={13} />查看字幕 / 歌词</button>
+            <button type="button" className="szx-menu-item" onClick={() => run(() => onOpenDetail("danmaku"))}><Sparkles size={13} />查看实时弹幕</button>
             <button type="button" className="szx-menu-item" onClick={() => run(() => onFetchRelated(menu.track))}><FolderPlus size={13} />基于当前曲目找相似</button>
             <button type="button" className="szx-menu-item" onClick={() => run(() => void navigator.clipboard?.writeText(menu.track.bvid))}><Copy size={13} />复制当前 BV 号</button>
           </>
@@ -113,9 +115,9 @@ export function ContextMenuOverlay({
 
         {menu.kind === "global" && (
           <>
-            <button type="button" className="szx-menu-item" onClick={() => run(() => onOpenModal({ kind: "create" }))}><Plus size={13} />新建黑胶唱片箱</button>
+            <button type="button" className="szx-menu-item" onClick={() => run(() => onOpenModal({ kind: "create" }))}><Plus size={13} />新建黑胶</button>
             <button type="button" className="szx-menu-item" onClick={() => run(onSyncNow)}><RefreshCw size={13} />同步 B 站收藏夹</button>
-            <button type="button" className="szx-menu-item" onClick={() => run(onToggleTheme)}><Sparkles size={13} />切换液体主题</button>
+            <button type="button" className="szx-menu-item" onClick={() => run(onToggleTheme)}><Sparkles size={13} />切换深浅主题</button>
           </>
         )}
       </GlassPanel>

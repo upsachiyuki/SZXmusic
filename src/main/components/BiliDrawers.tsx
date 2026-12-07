@@ -62,7 +62,7 @@ export function AccountSyncDrawer({ onClose, isRevealLayer }: { onClose: () => v
                 </div>
                 <button type="button" className="szx-btn szx-btn-sm" onClick={() => void logoutBili()}><LogOut size={12} />退出</button>
               </div>
-              <div className="szx-muted">凭据已通过 Windows DPAPI 本地加密，不向 B 站上报播放历史。</div>
+              <div className="szx-muted">登录信息仅加密保存在本地，不会上报播放记录。</div>
             </div>
           ) : (
             <div className="szx-card" style={{ alignItems: "center", textAlign: "center" }}>
@@ -111,7 +111,7 @@ export function AccountSyncDrawer({ onClose, isRevealLayer }: { onClose: () => v
             <div className="szx-row">
               {(["bili", "demo"] as const).map((src) => (
                 <button key={src} type="button" className={`szx-btn ${librarySource === src ? "szx-btn-accent" : ""}`} style={{ flex: 1 }} onClick={() => switchLibrarySource(src)}>
-                  {src === "bili" ? "B 站本地库 (SQLite)" : "本地演示唱片箱"}
+                  {src === "bili" ? "我的 B 站曲库" : "演示唱片箱"}
                 </button>
               ))}
             </div>

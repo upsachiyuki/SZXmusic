@@ -72,6 +72,30 @@ export function getMockCrates(): CrateItem[] {
         mk("trk-10", "BV15s411E7pR", "打上花火", "DAOKO / 米津玄師", "Original", 290, "192K AAC", c.sakura, 96, "F major", 3, "动画电影 · Original"),
       ],
     },
+    {
+      id: "crate-amber-tape", title: "Amber Tape", subtitle: "午后低保真 · 温暖磁带", kind: "favorite", sortKey: "A",
+      covers: [c.amber, c.midnight, c.forest, c.harbor],
+      tracks: [
+        mk("trk-11", "BV1GJ411x7h7", "稻香", "周杰伦", "Original", 223, "192K AAC", c.amber, 94, "A major", 3, "华语流行 · Original"),
+        mk("trk-12", "BV1xx411c7mD", "夜曲", "周杰伦", "Original", 226, "192K AAC", c.midnight, 86, "Eb minor", 3, "经典 · Original"),
+      ],
+    },
+    {
+      id: "crate-indigo-mist", title: "Indigo Mist", subtitle: "夜色轻摇滚 · 现场精选", kind: "favorite", sortKey: "I",
+      covers: [c.indigo, c.sakura, c.harbor, c.forest],
+      tracks: [
+        mk("trk-13", "BV1zT4y1L7qA", "夜に駆ける", "YOASOBI", "Original", 261, "192K AAC", c.indigo, 130, "Eb major", 5, "流行 · Original"),
+        mk("trk-14", "BV1v4411Y7kQ", "Lemon", "米津玄師", "Live", 256, "192K AAC", c.sakura, 87, "B major", 3, "现场 · Live"),
+      ],
+    },
+    {
+      id: "crate-moss-rain", title: "Moss & Rain", subtitle: "雨夜钢琴 · 纯享静听", kind: "season", sortKey: "M",
+      covers: [c.forest, c.amber, c.midnight, c.indigo],
+      tracks: [
+        mk("trk-15", "BV1naxt6LECN", "玉汝于成", "影之刃零", "Instrumental", 198, "Hi-Res FLAC", c.forest, 82, "D minor", 2, "原声 · Instrumental"),
+        mk("trk-16", "BV19t411T7f8", "Summer", "久石让", "Instrumental", 218, "Hi-Res FLAC", c.harbor, 104, "D major", 3, "钢琴 · Instrumental"),
+      ],
+    },
   ];
   return cachedCrates;
 }

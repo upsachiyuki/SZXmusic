@@ -1,7 +1,28 @@
 export type ThemeMode = "dark" | "light";
 export type WidgetSize = "S" | "M" | "L";
 export type WidgetAnchor = "top-right" | "bottom-right" | "top-left" | "bottom-left";
-export type PlayMode = "radio" | "loop:all" | "loop:one";
+export type PlayMode = "shuffle" | "loop:all" | "loop:one";
+
+export interface CratePlaybackMemory {
+  trackId: string;
+  bvid: string;
+  cid: number;
+  page: number;
+  positionSec: number;
+  updatedAt: number;
+}
+
+export interface PlaybackMemorySnapshot {
+  activeCrateId: string;
+  currentTrackId: string;
+  bvid: string;
+  cid: number;
+  page: number;
+  positionSec: number;
+  mode: PlayMode;
+  updatedAt: number;
+  crateMemories: Record<string, CratePlaybackMemory>;
+}
 
 export interface VideoPageDto {
   cid: number;

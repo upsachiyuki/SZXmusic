@@ -11,7 +11,7 @@ resolver = "2"
 
 [package]
 name = "szxmusic"
-version = "0.2.0"
+version = "0.3.0"
 description = "SZXmusic — B站音源液态玻璃终端挂件与黑胶唱片库"
 authors = ["SZXmusic"]
 edition = "2021"

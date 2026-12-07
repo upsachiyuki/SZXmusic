@@ -3,7 +3,7 @@ import { ArrowRightLeft, FolderPlus, Heart, Pause, Pencil, Play, Plus, Repeat, R
 import { useShallow } from "zustand/react/shallow";
 import type { CrateItem, TrackItem } from "@shared/ipc/tauriBridge";
 import { usePlayerStore } from "@shared/state/playerStore";
-import { formatTime } from "@shared/utils";
+import { formatPlayModeLabel, formatTime } from "@shared/utils";
 import { VinylDisc } from "./VinylDisc";
 
 export { formatTime };
@@ -56,9 +56,11 @@ const PlayheadBar = memo(function PlayheadBar({ durationSec, isRevealLayer }: { 
             style={{ width: 76, accentColor: "var(--accent)", cursor: "pointer" }}
           />
         </div>
-        <span className="szx-mono szx-ellipsis" style={{ fontSize: 10, color: liveStreamActive ? "var(--accent)" : "var(--ink-dim)", maxWidth: 195 }} title={streamStatus}>
-          {streamStatus}
-        </span>
+        {streamStatus && (
+          <span className="szx-mono szx-ellipsis" style={{ fontSize: 10, color: liveStreamActive ? "var(--accent)" : "var(--ink-dim)", maxWidth: 195 }} title={streamStatus}>
+            {streamStatus}
+          </span>
+        )}
       </div>
     </div>
   );
@@ -79,13 +81,14 @@ export const TurntablePanel = memo(function TurntablePanel({
 }: TurntablePanelProps) {
   const {
     currentTrack, isPlaying, mode, likedIds, preferredQuality, availableQualities,
-    playTrack, togglePlay, stepTrack, cycleMode, toggleLike, setPreferredQuality, removeTrackFromCrate,
+    playTrack, togglePlay, stepTrack, cycleMode, shufflePlayCrate, toggleLike, setPreferredQuality, removeTrackFromCrate,
   } = usePlayerStore(
     useShallow((s) => ({
       currentTrack: s.currentTrack, isPlaying: s.isPlaying, mode: s.mode, likedIds: s.likedIds,
       preferredQuality: s.preferredQuality, availableQualities: s.availableQualities,
       playTrack: s.playTrack, togglePlay: s.togglePlay, stepTrack: s.stepTrack, cycleMode: s.cycleMode,
-      toggleLike: s.toggleLike, setPreferredQuality: s.setPreferredQuality, removeTrackFromCrate: s.removeTrackFromCrate,
+      shufflePlayCrate: s.shufflePlayCrate, toggleLike: s.toggleLike, setPreferredQuality: s.setPreferredQuality,
+      removeTrackFromCrate: s.removeTrackFromCrate,
     }))
   );
 
@@ -117,9 +120,6 @@ export const TurntablePanel = memo(function TurntablePanel({
           <rect x="31" y="138" width="12" height="18" rx="3" transform="rotate(32 37 147)" fill="var(--accent)" />
         </svg>
 
-        <div className="szx-mono" style={{ position: "absolute", left: 10, bottom: 8, fontSize: 10, color: "var(--ink-dim)" }}>
-          {currentTrack.bpm} BPM · {currentTrack.musicalKey}
-        </div>
         <select
           className="szx-select szx-mono"
           style={{ position: "absolute", right: 10, bottom: 6, width: "auto", padding: "2px 6px", fontSize: 10 }}
@@ -146,7 +146,7 @@ export const TurntablePanel = memo(function TurntablePanel({
           <div className="szx-ellipsis" style={{ fontSize: 14, fontWeight: 700, cursor: "pointer" }} onClick={() => onOpenDetail("info")}>
             {currentTrack.title}
           </div>
-          <div className="szx-ellipsis szx-muted">{currentTrack.artist} · {currentTrack.bvid}{currentTrack.page > 1 ? ` · P${currentTrack.page}` : ""}</div>
+          <div className="szx-ellipsis szx-muted">{currentTrack.artist}{currentTrack.page > 1 ? ` · P${currentTrack.page}` : ""}</div>
         </div>
         <div className="szx-row" style={{ gap: 4 }}>
           <button type="button" className="szx-icon-btn" style={{ width: 28, height: 28, padding: 0, color: isLiked ? "var(--accent)" : undefined }} onClick={() => toggleLike()} title="红心收藏 (L)">
@@ -157,8 +157,14 @@ export const TurntablePanel = memo(function TurntablePanel({
             {isPlaying ? <Pause size={15} /> : <Play size={15} />}
           </button>
           <button type="button" className="szx-icon-btn" style={{ width: 28, height: 28, padding: 0 }} onClick={() => stepTrack(1)} title="下一首 (Ctrl+→)"><SkipForward size={14} /></button>
-          <button type="button" className="szx-icon-btn" style={{ width: 28, height: 28, padding: 0 }} onClick={cycleMode} title={`播放模式: ${mode}`}>
-            {mode === "radio" ? <Shuffle size={13} /> : mode === "loop:one" ? <Repeat1 size={13} /> : <Repeat size={13} />}
+          <button
+            type="button"
+            className="szx-icon-btn"
+            style={{ width: 28, height: 28, padding: 0, color: mode !== "loop:all" ? "var(--accent)" : undefined }}
+            onClick={cycleMode}
+            title={`播放模式：${formatPlayModeLabel(mode)} (S)`}
+          >
+            {mode === "shuffle" ? <Shuffle size={13} /> : mode === "loop:one" ? <Repeat1 size={13} /> : <Repeat size={13} />}
           </button>
         </div>
       </div>
@@ -169,9 +175,10 @@ export const TurntablePanel = memo(function TurntablePanel({
       <div className="szx-between" style={{ paddingTop: 4, borderTop: "1px solid var(--line)", flexShrink: 0 }}>
         <div style={{ minWidth: 0, flex: 1 }}>
           <div className="szx-ellipsis" style={{ fontSize: 12.5, fontWeight: 600 }}>{crate.title}</div>
-          <div className="szx-muted szx-mono">{crate.tracks.length} 首 · {crate.subtitle}</div>
+          <div className="szx-muted szx-mono">{crate.tracks.length} 首</div>
         </div>
         <div className="szx-row" style={{ gap: 4 }}>
+          <button type="button" className="szx-icon-btn" style={{ width: 26, height: 26, padding: 0, color: mode === "shuffle" ? "var(--accent)" : undefined }} onClick={() => shufflePlayCrate(crate.id)} title="黑胶内随机播放"><Shuffle size={12} /></button>
           <button type="button" className="szx-icon-btn" style={{ width: 26, height: 26, padding: 0 }} onClick={() => onFetchRelated(currentTrack)} title="生成相似黑胶箱"><Sparkles size={12} /></button>
           <button type="button" className="szx-icon-btn" style={{ width: 26, height: 26, padding: 0 }} onClick={onOpenAddTrack} title="添加曲目到此黑胶"><Plus size={13} /></button>
           <button type="button" className="szx-icon-btn" style={{ width: 26, height: 26, padding: 0 }} onClick={onOpenTransfer} title="转移/复制到其他黑胶"><ArrowRightLeft size={12} /></button>

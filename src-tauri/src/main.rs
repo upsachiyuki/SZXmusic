@@ -2,13 +2,17 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::{atomic::{AtomicBool, Ordering}, Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use bili_api::{extract_bvid, BiliClient, BiliCredentials, BiliUserInfo, QrLoginStart, QrPollStatus, SearchVideoItem, TrackLyricsBundle};
 use library::{CustomRuleDto, LibrarySnapshot, LibraryStore, LibraryTrack, ParsedSeedMedia, SyncResult};
 use player::{AudioEngine, BiliPlaySummary};
 use serde::Serialize;
-use tauri::{menu::{Menu, MenuItem}, tray::TrayIconBuilder, Emitter, LogicalPosition, LogicalSize, Manager, Position, Size, State, WindowEvent};
+use tauri::{
+    menu::{Menu, MenuItem},
+    tray::{MouseButton, TrayIconBuilder, TrayIconEvent},
+    Emitter, LogicalPosition, LogicalSize, Manager, Position, Size, State, WindowEvent,
+};
 use title_parser::ParsedTrack;
 use win_integration::{
     apply_window_glass, dpapi_protect, dpapi_unprotect, get_windows_registry_status, hwnd_from_window,
@@ -70,7 +74,29 @@ fn save_credentials(dir: &Path, creds: &BiliCredentials) -> Result<(), String> {
 }
 
 fn format_live_status(s: &BiliPlaySummary) -> String {
-    format!("LIVE {}: {} {}Hz {}ch{}", s.quality_label, s.codec, s.sample_rate, s.channels, if s.from_cache { " [CACHE]" } else { "" })
+    s.quality_label.clone()
+}
+
+fn persist_live_position_into_memory(library: &LibraryStore, engine: &AudioEngine) {
+    if !engine.is_active() { return; }
+    let pos = engine.current_position_sec();
+    if !pos.is_finite() || pos < 0.0 { return; }
+    let Some(raw) = library.get_setting("playback_memory_v1") else { return };
+    let Ok(mut val) = serde_json::from_str::<serde_json::Value>(&raw) else { return };
+    let now_ms = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as u64;
+    if let Some(obj) = val.as_object_mut() {
+        obj.insert("positionSec".into(), serde_json::json!(pos));
+        obj.insert("updatedAt".into(), serde_json::json!(now_ms));
+        if let Some(active_id) = obj.get("activeCrateId").and_then(|v| v.as_str()).map(String::from) {
+            if let Some(mem) = obj.get_mut("crateMemories").and_then(|v| v.as_object_mut()).and_then(|m| m.get_mut(&active_id)).and_then(|v| v.as_object_mut()) {
+                mem.insert("positionSec".into(), serde_json::json!(pos));
+                mem.insert("updatedAt".into(), serde_json::json!(now_ms));
+            }
+        }
+        if let Ok(serialized) = serde_json::to_string(&val) {
+            let _ = library.set_setting("playback_memory_v1", &serialized);
+        }
+    }
 }
 
 fn current_exe_str() -> Result<String, String> {
@@ -125,14 +151,14 @@ async fn bili_search_and_parse(keyword: String, page: Option<u32>, state: State<
 }
 
 #[tauri::command]
-async fn bili_play_online(input: String, cid: Option<u64>, preferred_quality: Option<u32>, state: State<'_, AppRuntimeState>) -> Result<OnlinePlayResponse, String> {
+async fn bili_play_online(input: String, cid: Option<u64>, preferred_quality: Option<u32>, start_position_sec: Option<f64>, state: State<'_, AppRuntimeState>) -> Result<OnlinePlayResponse, String> {
     let bvid = extract_bvid(&input).ok_or_else(|| format!("未识别到有效 BV 号: {input}"))?;
     let detail = state.bili.get_video_detail(&bvid).await.map_err(|e| e.to_string())?;
     let target_cid = cid.filter(|&c| c > 0).unwrap_or(detail.cid);
     let p_info = detail.pages.iter().find(|p| p.cid == target_cid);
     let (track, snapshot) = state.library.upsert_online_track(&detail, target_cid, p_info.map_or("", |p| p.part.as_str()), p_info.map_or(1, |p| p.page))?;
     // Reuse already-fetched `detail` (eliminates duplicate get_video_detail HTTP RTT!)
-    let summary = state.engine.play_bili_track_with_detail(&state.bili, detail, Some(target_cid), preferred_quality, Some(&state.cache_dir)).await.map_err(|e| e.to_string())?;
+    let summary = state.engine.play_bili_track_with_detail(&state.bili, detail, Some(target_cid), preferred_quality, Some(&state.cache_dir), start_position_sec).await.map_err(|e| e.to_string())?;
     if let Ok(mut g) = state.stream_status.lock() { *g = format_live_status(&summary); }
     trim_process_working_set();
     Ok(OnlinePlayResponse { track, snapshot, summary })
@@ -173,12 +199,14 @@ async fn bili_get_track_lyrics(bvid: String, cid: Option<u64>, title: Option<Str
 #[tauri::command] fn lib_test_parser(raw_title: String, owner_name: String, owner_mid: u64, tname: String, part_name: String, custom_pattern: Option<String>, s: State<'_, AppRuntimeState>) -> Result<ParsedTrack, String> { s.library.parse_preview(&raw_title, &owner_name, owner_mid, &tname, &part_name, custom_pattern.as_deref()) }
 #[tauri::command] fn lib_get_sync_interval(s: State<'_, AppRuntimeState>) -> u32 { s.library.get_setting("sync_interval_min").and_then(|v| v.parse().ok()).unwrap_or(15) }
 #[tauri::command] fn lib_set_sync_interval(minutes: u32, s: State<'_, AppRuntimeState>) -> Result<(), String> { s.library.set_setting("sync_interval_min", &minutes.to_string()) }
+#[tauri::command] fn lib_get_playback_memory(s: State<'_, AppRuntimeState>) -> Option<String> { s.library.get_setting("playback_memory_v1") }
+#[tauri::command] fn lib_save_playback_memory(payload: String, s: State<'_, AppRuntimeState>) -> Result<(), String> { s.library.set_setting("playback_memory_v1", &payload) }
 
 // --- Player commands ---
 
 #[tauri::command]
-async fn player_play_bili_stream(bvid: String, cid: Option<u64>, preferred_quality: Option<u32>, state: State<'_, AppRuntimeState>) -> Result<BiliPlaySummary, String> {
-    let summary = state.engine.play_bili_track(&state.bili, bvid.trim(), cid, preferred_quality, Some(&state.cache_dir)).await.map_err(|e| e.to_string())?;
+async fn player_play_bili_stream(bvid: String, cid: Option<u64>, preferred_quality: Option<u32>, start_position_sec: Option<f64>, state: State<'_, AppRuntimeState>) -> Result<BiliPlaySummary, String> {
+    let summary = state.engine.play_bili_track(&state.bili, bvid.trim(), cid, preferred_quality, Some(&state.cache_dir), start_position_sec).await.map_err(|e| e.to_string())?;
     if let Ok(mut g) = state.stream_status.lock() { *g = format_live_status(&summary); }
     trim_process_working_set();
     Ok(summary)
@@ -192,7 +220,13 @@ async fn player_play_bili_stream(bvid: String, cid: Option<u64>, preferred_quali
 
 #[tauri::command]
 fn win_show_main(app: tauri::AppHandle) -> Result<(), String> {
-    if let Some(w) = app.get_webview_window("main") { let _ = w.show(); let _ = w.unminimize(); let _ = w.set_focus(); }
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.show();
+        if w.is_minimized().unwrap_or(false) {
+            let _ = w.unminimize();
+        }
+        let _ = w.set_focus();
+    }
     Ok(())
 }
 
@@ -308,7 +342,7 @@ fn main() {
 
     let library = Arc::new(LibraryStore::open(data_dir.join("library.db")).expect("failed to init SQLite library"));
     let engine = Arc::new(AudioEngine::new());
-    let stream_status = Arc::new(Mutex::new("就绪 · 支持 B 站扫码与实时解码".to_string()));
+    let stream_status = Arc::new(Mutex::new(String::new()));
     let (user_wants_widget, click_through, always_on_top) = (Arc::new(AtomicBool::new(true)), Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
 
     let init_size = library.get_setting("widget_size").filter(|s| matches!(s.as_str(), "S" | "M" | "L")).unwrap_or_else(|| "M".into());
@@ -333,6 +367,7 @@ fn main() {
             lib_toggle_like, lib_create_crate, lib_rename_crate, lib_delete_crate, lib_add_track_to_crate,
             lib_remove_track_from_crate, lib_transfer_tracks, lib_create_crate_and_transfer,
             lib_list_rules, lib_add_rule, lib_delete_rule, lib_test_parser, lib_get_sync_interval, lib_set_sync_interval,
+            lib_get_playback_memory, lib_save_playback_memory,
             player_play_bili_stream, player_seek, player_stop_stream, player_set_paused, player_set_volume,
             win_show_main, win_toggle_widget, win_resize_widget, win_set_click_through, win_set_always_on_top,
             win_set_widget_anchor, win_set_autostart, win_get_registry_status, win_register_app, win_unregister_app,
@@ -353,9 +388,14 @@ fn main() {
             if let Some(main_win) = app.get_webview_window("main") {
                 apply_window_glass(&main_win, true);
                 if widget_only { let _ = main_win.hide(); }
-                let (mc, ah, prev_max) = (main_win.clone(), app.handle().clone(), Arc::new(AtomicBool::new(false)));
+                let (mc, ah, prev_max, lib_close, eng_close) = (main_win.clone(), app.handle().clone(), Arc::new(AtomicBool::new(false)), Arc::clone(&library), Arc::clone(&engine));
                 main_win.on_window_event(move |event| match event {
-                    WindowEvent::CloseRequested { api, .. } => { api.prevent_close(); let _ = mc.hide(); trim_process_working_set(); }
+                    WindowEvent::CloseRequested { api, .. } => {
+                        api.prevent_close();
+                        persist_live_position_into_memory(&lib_close, &eng_close);
+                        let _ = mc.hide();
+                        trim_process_working_set();
+                    }
                     WindowEvent::Resized(_) => {
                         let is_max = mc.is_maximized().unwrap_or(false);
                         if prev_max.swap(is_max, Ordering::Relaxed) != is_max {
@@ -378,12 +418,24 @@ fn main() {
             let toggle_widget = MenuItem::with_id(app, "toggle_widget", "显示 / 隐藏挂件", true, None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", "退出 SZXmusic", true, None::<&str>)?;
             let menu = Menu::with_items(app, &[&show_main, &toggle_widget, &quit])?;
-            let mut tray = TrayIconBuilder::new().menu(&menu).tooltip("SZXmusic");
+            let mut tray = TrayIconBuilder::new()
+                .menu(&menu)
+                .show_menu_on_left_click(false)
+                .tooltip("SZXmusic（双击打开主界面）");
             if let Some(icon) = app.default_window_icon() { tray = tray.icon(icon.clone()); }
-            tray.on_menu_event(|app, ev| match ev.id.as_ref() {
+            tray.on_tray_icon_event(|tray, event| {
+                if let TrayIconEvent::DoubleClick { button: MouseButton::Left, .. } = event {
+                    let _ = win_show_main(tray.app_handle().clone());
+                }
+            })
+            .on_menu_event(|app, ev| match ev.id.as_ref() {
                 "show_main" => { let _ = win_show_main(app.clone()); }
                 "toggle_widget" => { let _ = win_toggle_widget(app.clone(), app.state::<AppRuntimeState>()); }
-                "quit" => app.exit(0),
+                "quit" => {
+                    let st = app.state::<AppRuntimeState>();
+                    persist_live_position_into_memory(&st.library, &st.engine);
+                    app.exit(0);
+                }
                 _ => {}
             }).build(app)?;
 

@@ -31,6 +31,20 @@ pub enum PlayerError {
     #[error("拉流 HTTP 错误: {0}")] Http(#[from] reqwest::Error),
     #[error("音频容器/解码错误: {0}")] Decode(String),
     #[error("音频输出设备不可用: {0}")] AudioDevice(String),
+    #[error("已切换到新曲目")] Cancelled,
+}
+
+/// Computes a safe starting PCM frame for resuming playback at `start_position_sec`.
+/// Returns 0 for invalid/non-positive timestamps or when within 2 seconds of track end.
+pub fn clamp_start_frame(start_position_sec: Option<f64>, sample_rate: u32, total_frames: u64) -> u64 {
+    let Some(sec) = start_position_sec.filter(|s| s.is_finite() && *s > 0.0) else { return 0 };
+    if sample_rate == 0 || total_frames == 0 { return 0; }
+    let sr = sample_rate as f64;
+    let dur = total_frames as f64 / sr;
+    if dur <= 3.0 || sec >= dur - 2.0 { return 0; }
+    let target = (sec * sr).round() as u64;
+    let max_start = total_frames.saturating_sub(sample_rate as u64);
+    target.min(max_start)
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -414,6 +428,7 @@ pub struct AudioEngine {
     cursor_frame: Arc<AtomicU64>,
     pending_seek: Arc<AtomicU64>,
     total_frames: Arc<AtomicU64>,
+    play_generation: Arc<AtomicU64>,
     paused: Arc<AtomicBool>,
     active: Arc<AtomicBool>,
     ended: Arc<AtomicBool>,
@@ -433,6 +448,7 @@ impl AudioEngine {
             cursor_frame: Arc::new(AtomicU64::new(0)),
             pending_seek: Arc::new(AtomicU64::new(NO_PENDING_SEEK)),
             total_frames: Arc::new(AtomicU64::new(0)),
+            play_generation: Arc::new(AtomicU64::new(0)),
             paused: Arc::new(AtomicBool::new(false)),
             active: Arc::new(AtomicBool::new(false)),
             ended: Arc::new(AtomicBool::new(false)),
@@ -454,6 +470,10 @@ impl AudioEngine {
     }
     pub fn is_paused(&self) -> bool { self.paused.load(Ordering::Acquire) }
     pub fn is_active(&self) -> bool { self.active.load(Ordering::Acquire) }
+    pub fn current_position_sec(&self) -> f64 {
+        let sr = self.sample_rate.load(Ordering::Relaxed).max(1) as f64;
+        self.cursor_frame.load(Ordering::Acquire) as f64 / sr
+    }
 
     pub fn set_volume(&self, volume: f32) {
         if !volume.is_finite() { return; }
@@ -488,6 +508,11 @@ impl AudioEngine {
     }
 
     pub fn stop(&self) {
+        self.play_generation.fetch_add(1, Ordering::AcqRel);
+        self.stop_output_only();
+    }
+
+    fn stop_output_only(&self) {
         self.active.store(false, Ordering::SeqCst);
         self.ended.store(false, Ordering::SeqCst);
         self.total_frames.store(0, Ordering::Release);
@@ -540,19 +565,31 @@ impl AudioEngine {
 
     pub async fn play_bili_track(
         &self, client: &bili_api::BiliClient, bvid: &str, cid_override: Option<u64>,
-        preferred_quality: Option<u32>, cache_dir: Option<&Path>,
+        preferred_quality: Option<u32>, cache_dir: Option<&Path>, start_position_sec: Option<f64>,
     ) -> Result<BiliPlaySummary, PlayerError> {
+        let my_gen = self.play_generation.fetch_add(1, Ordering::AcqRel) + 1;
+        self.stop_output_only();
         let detail = client.get_video_detail(bvid).await?;
-        self.play_bili_track_with_detail(client, detail, cid_override, preferred_quality, cache_dir).await
+        if self.play_generation.load(Ordering::Acquire) != my_gen { return Err(PlayerError::Cancelled); }
+        self.play_bili_track_with_detail_gen(client, detail, cid_override, preferred_quality, cache_dir, start_position_sec, my_gen).await
     }
 
     pub async fn play_bili_track_with_detail(
         &self, client: &bili_api::BiliClient, detail: bili_api::VideoDetail, cid_override: Option<u64>,
-        preferred_quality: Option<u32>, cache_dir: Option<&Path>,
+        preferred_quality: Option<u32>, cache_dir: Option<&Path>, start_position_sec: Option<f64>,
     ) -> Result<BiliPlaySummary, PlayerError> {
-        self.stop();
+        let my_gen = self.play_generation.fetch_add(1, Ordering::AcqRel) + 1;
+        self.stop_output_only();
+        self.play_bili_track_with_detail_gen(client, detail, cid_override, preferred_quality, cache_dir, start_position_sec, my_gen).await
+    }
+
+    async fn play_bili_track_with_detail_gen(
+        &self, client: &bili_api::BiliClient, detail: bili_api::VideoDetail, cid_override: Option<u64>,
+        preferred_quality: Option<u32>, cache_dir: Option<&Path>, start_position_sec: Option<f64>, my_gen: u64,
+    ) -> Result<BiliPlaySummary, PlayerError> {
         let target_cid = cid_override.filter(|&c| c > 0).unwrap_or(detail.cid);
         let mut streams = client.get_dash_audio_streams(&detail.bvid, target_cid).await?;
+        if self.play_generation.load(Ordering::Acquire) != my_gen { return Err(PlayerError::Cancelled); }
         let http = client.http().clone();
         let cookie_hdr = client.cookie_header();
 
@@ -603,7 +640,9 @@ impl AudioEngine {
         }
 
         let (chosen, audio_bytes, from_cache) = selected.unwrap();
+        if self.play_generation.load(Ordering::Acquire) != my_gen { return Err(PlayerError::Cancelled); }
         let (summary, pcm_i16) = decode_audio_bytes_i16(audio_bytes, Some("m4a"))?;
+        if self.play_generation.load(Ordering::Acquire) != my_gen { return Err(PlayerError::Cancelled); }
         let (bpm, key, energy) = analyze_audio_features_i16(&pcm_i16, summary.sample_rate);
         self.track_bpm.store(bpm, Ordering::Relaxed);
         self.track_energy.store(energy as u32, Ordering::Relaxed);
@@ -614,12 +653,14 @@ impl AudioEngine {
         let (out_sr, out_ch, sample_format) = (supported.sample_rate().0.max(1), supported.channels() as usize, supported.sample_format());
         let src_sr = summary.sample_rate.max(1);
         let frames_len = (pcm_i16.len() / 2) as u64;
+        let start_frame = clamp_start_frame(start_position_sec, src_sr, frames_len);
         let pcm_arc = Arc::new(pcm_i16);
+        if self.play_generation.load(Ordering::Acquire) != my_gen { return Err(PlayerError::Cancelled); }
         if let Ok(mut b) = self.samples.lock() { *b = Arc::clone(&pcm_arc); }
 
         self.sample_rate.store(src_sr, Ordering::Relaxed);
         self.total_frames.store(frames_len, Ordering::Release);
-        self.cursor_frame.store(0, Ordering::Release);
+        self.cursor_frame.store(start_frame, Ordering::Release);
         self.pending_seek.store(NO_PENDING_SEEK, Ordering::Release);
         self.ended.store(false, Ordering::SeqCst);
         self.paused.store(false, Ordering::Release);
@@ -633,7 +674,7 @@ impl AudioEngine {
                 Arc::clone(&self.volume_bits), Arc::clone(&self.cursor_frame), Arc::clone(&self.pending_seek), Arc::clone(&self.state_notify),
             );
             move |out_ch: usize| {
-                let mut phase: u64 = 0;
+                let mut phase: u64 = start_frame << 32;
                 move |out: &mut [f32]| {
                     let s_req = seek_p.swap(NO_PENDING_SEEK, Ordering::AcqRel);
                     if s_req != NO_PENDING_SEEK { phase = s_req << 32; }

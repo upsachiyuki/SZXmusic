@@ -8,11 +8,10 @@ import {
   type SyncResult, type ThemeMode, type WidgetSize,
 } from "@shared/ipc/tauriBridge";
 import { subscribeBrowserSync, usePlayerStore, type SyncStatePayload } from "@shared/state/playerStore";
-import { findActiveLyricIndex, formatTime, isInstrumentalTrack } from "@shared/utils";
+import { findActiveLyricIndex, formatPlayModeLabel, formatPlayModeShort, formatTime, isInstrumentalTrack } from "@shared/utils";
 import { usePlaybackShortcuts } from "@shared/hooks";
 
 const UNICODE_BARS = ["▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"];
-const BRAILLE_SPARK = ["⠀", "⣀", "⣤", "⣶", "⣿"];
 const BLOCKS = 18;
 const dbText = (lvl: number) => `${Math.max(-42, Math.round(20 * Math.log10(Math.max(0.008, lvl || 0.008))))}dB`;
 const showArtist = (artist?: string, crateTitle?: string) => Boolean(artist && artist !== "未知艺人" && artist !== crateTitle);
@@ -58,7 +57,7 @@ function WidgetProgress({ visualTheme }: { visualTheme: ThemeMode }) {
   );
 }
 
-/** Leaf subscriber for 22-bar SPEC + L/R stereo meters (isolates 12Hz ticks). */
+/** Leaf subscriber for 22-bar spectrum + L/R stereo meters (isolates 12Hz ticks). */
 function WidgetMeters() {
   const spectrum = usePlayerStore((s) => s.spectrum);
   const levelL = usePlayerStore((s) => s.levelL);
@@ -66,9 +65,8 @@ function WidgetMeters() {
   const isPlaying = usePlayerStore((s) => s.isPlaying);
   return (
     <div className="szx-spec-grid">
-      <div style={{ minWidth: 0 }}>
-        <div style={{ fontSize: 9.5, color: "var(--ink-dim)", marginBottom: 3 }}>SPEC</div>
-        <div className="szx-spec-bars">
+      <div style={{ minWidth: 0, display: "flex", alignItems: "flex-end" }}>
+        <div className="szx-spec-bars" style={{ width: "100%" }}>
           {spectrum.slice(0, 22).map((val, idx) => (
             <div
               key={idx}
@@ -94,28 +92,6 @@ function WidgetMeters() {
           </div>
         ))}
       </div>
-    </div>
-  );
-}
-
-/** L-mode Braille energy history: timer runs ONLY while L-mode is mounted AND playing. */
-function WidgetBrailleHistory() {
-  const isPlaying = usePlayerStore((s) => s.isPlaying);
-  const [energies, setEnergies] = useState<number[]>(() => Array.from({ length: 22 }, () => 0.35));
-  useEffect(() => {
-    if (!isPlaying) return;
-    const id = window.setInterval(() => {
-      const spec = usePlayerStore.getState().spectrum;
-      const avg = spec.length > 0 ? spec.reduce((a, b) => a + b, 0) / spec.length : 0.2;
-      setEnergies((prev) => [...prev.slice(1), avg]);
-    }, 320);
-    return () => window.clearInterval(id);
-  }, [isPlaying]);
-  const spark = energies.map((v) => BRAILLE_SPARK[Math.min(4, Math.max(0, Math.floor((v || 0) * 5)))]).join("");
-  return (
-    <div className="szx-w-row" style={{ whiteSpace: "nowrap", flexShrink: 0 }}>
-      <span style={{ color: "var(--ink-dim)", flexShrink: 0 }}>HIST</span>
-      <span style={{ color: "var(--accent)", letterSpacing: "0.02em", overflow: "hidden" }}>{spark}</span>
     </div>
   );
 }
@@ -167,6 +143,7 @@ export function WidgetApp() {
   const currentTrack = usePlayerStore((s) => s.currentTrack);
   const isPlaying = usePlayerStore((s) => s.isPlaying);
   const mode = usePlayerStore((s) => s.mode);
+  const shuffleDecks = usePlayerStore((s) => s.shuffleDecks);
   const likedIds = usePlayerStore((s) => s.likedIds);
   const widgetSize = usePlayerStore((s) => s.widgetSize);
   const clickThrough = usePlayerStore((s) => s.clickThrough);
@@ -174,6 +151,7 @@ export function WidgetApp() {
   const playTrack = usePlayerStore((s) => s.playTrack);
   const togglePlay = usePlayerStore((s) => s.togglePlay);
   const stepTrack = usePlayerStore((s) => s.stepTrack);
+  const cycleMode = usePlayerStore((s) => s.cycleMode);
   const toggleLike = usePlayerStore((s) => s.toggleLike);
   const setWidgetSize = usePlayerStore((s) => s.setWidgetSize);
   const setClickThrough = usePlayerStore((s) => s.setClickThrough);
@@ -183,21 +161,12 @@ export function WidgetApp() {
   const applyLibrarySnapshot = usePlayerStore((s) => s.applyLibrarySnapshot);
   const initBiliWorkspace = usePlayerStore((s) => s.initBiliWorkspace);
 
-  const [bootDone, setBootDone] = useState(false);
-  const [bootStep, setBootStep] = useState(0);
   const [syncToast, setSyncToast] = useState<string | null>(null);
 
   const inTauri = isTauriRuntime();
   const isLiked = likedIds.includes(currentTrack.id);
 
   usePlaybackShortcuts();
-
-  useEffect(() => {
-    const t1 = window.setTimeout(() => setBootStep(1), 160);
-    const t2 = window.setTimeout(() => setBootStep(2), 340);
-    const t3 = window.setTimeout(() => setBootDone(true), 580);
-    return () => { window.clearTimeout(t1); window.clearTimeout(t2); window.clearTimeout(t3); };
-  }, []);
 
   // Browser preview simulation loop (in Tauri, real telemetry arrives via player://telemetry)
   useEffect(() => {
@@ -232,16 +201,21 @@ export function WidgetApp() {
   };
 
   const activeCrate = useMemo(() => crates.find((c) => c.id === activeCrateId) ?? crates[0], [crates, activeCrateId]);
+  const activeDeck = shuffleDecks[activeCrate?.id ?? activeCrateId];
   const upcomingQueue = useMemo(() => {
-    const list = activeCrate?.tracks ?? [];
+    const list = (activeCrate?.tracks ?? []).filter((t) => !t.isInvalid);
+    if (mode === "shuffle" && activeDeck && activeDeck.length > 0) {
+      const byId = new Map(list.map((t) => [t.id, t]));
+      const fromDeck = activeDeck.map((id) => byId.get(id)).filter((t): t is NonNullable<typeof t> => Boolean(t));
+      if (fromDeck.length > 0) return fromDeck;
+    }
     const cur = list.findIndex(
       (t) => t.id === currentTrack.id || (t.bvid === currentTrack.bvid && ((currentTrack.cid && t.cid === currentTrack.cid) || (currentTrack.page && t.page === currentTrack.page)))
     );
     return cur >= 0 ? [...list.slice(cur + 1), ...list.slice(0, cur)] : list.filter((t) => t.id !== currentTrack.id);
-  }, [activeCrate, currentTrack.bvid, currentTrack.cid, currentTrack.id, currentTrack.page]);
+  }, [activeCrate, activeDeck, currentTrack.bvid, currentTrack.cid, currentTrack.id, currentTrack.page, mode]);
 
   const nextTrack = upcomingQueue[0] ?? currentTrack;
-  const safeEnergy = Math.max(0, Math.min(5, Math.round(currentTrack.energy || 3)));
   const titleLine = showArtist(currentTrack.artist, activeCrate?.title) ? `${currentTrack.title} — ${currentTrack.artist}` : currentTrack.title;
 
   return (
@@ -253,7 +227,7 @@ export function WidgetApp() {
             <div className="szx-widget-root" style={liquid.isRevealLayer && inTauri ? { background: "var(--bg)" } : undefined}>
               <GlassPanel radius={14} style={{ height: "100%" }}>
                 <div className="szx-widget-term">
-                  <div className="szx-term-header is-locked">
+                  <div className="szx-term-header is-locked" onDoubleClick={() => void openMainWindow()} title="双击打开主界面">
                     <div style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 0 }}>
                       <span style={{ width: 7, height: 7, borderRadius: "50%", flexShrink: 0, background: isPlaying ? "var(--accent)" : "var(--ink-dim)", boxShadow: isPlaying ? "0 0 8px var(--accent)" : "none" }} />
                       <span style={{ fontWeight: 700, letterSpacing: "0.04em" }}>SZXmusic</span>
@@ -268,19 +242,13 @@ export function WidgetApp() {
                           <MousePointerClick size={11} />
                         </button>
                       )}
-                      <button type="button" className="szx-widget-btn" style={{ width: 20, height: 18 }} title={liquid.theme === "dark" ? "切换到浅色（液体揭示）" : "切换到深色（液体揭示）"} tabIndex={liquid.isRevealLayer ? -1 : undefined} onClick={(e) => liquid.toggleTheme(e)}>
+                      <button type="button" className="szx-widget-btn" style={{ width: 20, height: 18 }} title={liquid.theme === "dark" ? "切换到浅色主题" : "切换到深色主题"} tabIndex={liquid.isRevealLayer ? -1 : undefined} onClick={(e) => liquid.toggleTheme(e)}>
                         {liquid.theme === "dark" ? <Sun size={11} /> : <Moon size={11} />}
                       </button>
                     </div>
                   </div>
 
-                  {!bootDone ? (
-                    <div style={{ flex: 1, padding: "12px 2px", fontSize: 11, color: "var(--ink-dim)" }}>
-                      <div>&gt; init audio.wasapi_sink ........ [OK]</div>
-                      {bootStep >= 1 && <div>&gt; mount crate.index ............. [OK]</div>}
-                      {bootStep >= 2 && <div style={{ color: "var(--accent)" }}>&gt; attach widget.overlay ......... [READY]<span className="szx-cursor" /></div>}
-                    </div>
-                  ) : widgetSize === "S" ? (
+                  {widgetSize === "S" ? (
                     <div className="szx-w-row" style={{ flex: 1, minHeight: 0, gap: 8, paddingTop: 4 }}>
                       <div style={{ minWidth: 0, flex: 1 }}>
                         <div className="szx-w-ellip" style={{ fontWeight: 600 }}>{titleLine}</div>
@@ -297,30 +265,30 @@ export function WidgetApp() {
                       <div style={{ paddingTop: 4, paddingBottom: 2, flexShrink: 0, minWidth: 0 }}>
                         <div className="szx-w-ellip" style={{ fontSize: 15, fontWeight: 700, fontFamily: "var(--font-sans)" }} title={`${currentTrack.title} — ${currentTrack.artist}`}>{titleLine}</div>
                         <div className="szx-w-row" style={{ fontSize: 10, color: "var(--ink-dim)", marginTop: 2, whiteSpace: "nowrap" }}>
-                          <span className="szx-w-ellip">{currentTrack.bvid} · P{currentTrack.page || 1}</span>
-                          <span style={{ flexShrink: 0 }}>{currentTrack.qualityLabel}</span>
+                          <span className="szx-w-ellip">{activeCrate?.title ?? ""}</span>
+                          <div className="szx-no-drag" style={{ display: "flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
+                            <span>{currentTrack.qualityLabel}</span>
+                            <button
+                              type="button"
+                              className={`szx-size-chip ${mode !== "loop:all" ? "is-active" : ""}`}
+                              onClick={() => cycleMode()}
+                              title={`播放模式：${formatPlayModeLabel(mode)}（点击切换）`}
+                            >
+                              {formatPlayModeShort(mode)}
+                            </button>
+                          </div>
                         </div>
                       </div>
 
                       <WidgetProgress visualTheme={liquid.theme} />
                       <WidgetMeters />
 
-                      <div className="szx-w-row" style={{ padding: "4px 0", borderBottom: "1px solid var(--line)", fontSize: 10, flexShrink: 0, whiteSpace: "nowrap" }}>
-                        <span>
-                          BPM {currentTrack.bpm || 100} &nbsp;KEY {currentTrack.musicalKey || "C"} &nbsp;NRG{" "}
-                          <span style={{ color: "var(--accent)" }}>{"▮".repeat(safeEnergy)}</span>
-                          <span style={{ color: "var(--line)" }}>{"▯".repeat(5 - safeEnergy)}</span>
-                        </span>
-                        <span style={{ color: "var(--ink-dim)" }}>{mode === "loop:all" ? "顺序" : mode === "loop:one" ? "单曲" : "漫游"}</span>
-                      </div>
-
                       {widgetSize === "L" && (
                         <div className="szx-w-lbox">
-                          <WidgetBrailleHistory />
                           <WidgetLyrics isRevealLayer={liquid.isRevealLayer} />
                           <div className="szx-no-drag szx-w-queue" data-liquid-scroll="widget-queue" onWheel={(e) => e.stopPropagation()}>
                             {upcomingQueue.length === 0 ? (
-                              <div style={{ color: "var(--ink-dim)", fontSize: 10 }}>当前黑胶队列暂无更多曲目</div>
+                              <div style={{ color: "var(--ink-dim)", fontSize: 10 }}>当前黑胶暂无更多曲目</div>
                             ) : upcomingQueue.map((q, idx) => {
                               const label = showArtist(q.artist, activeCrate?.title) ? `${q.title} — ${q.artist}` : q.title;
                               return (
@@ -335,7 +303,7 @@ export function WidgetApp() {
                       )}
 
                       <div className="szx-w-ellip" style={{ padding: "3px 0", flexShrink: 0, fontSize: 10.5, color: syncToast ? "var(--accent)" : "var(--ink)" }}>
-                        {syncToast ? `SYNC ${syncToast}` : <><span style={{ color: "var(--ink-dim)" }}>NEXT </span>{nextTrack.title}</>}
+                        {syncToast ? syncToast : <><span style={{ color: "var(--ink-dim)" }}>下一首 </span>{nextTrack.title}</>}
                       </div>
 
                       <div className="szx-no-drag szx-w-footer">
@@ -343,7 +311,7 @@ export function WidgetApp() {
                         <button type="button" className="szx-widget-btn" title={isPlaying ? "暂停" : "播放"} onClick={() => togglePlay()} style={{ color: "var(--accent)" }}>{isPlaying ? <Pause size={15} /> : <Play size={15} />}</button>
                         <button type="button" className="szx-widget-btn" title="下一首" onClick={() => stepTrack(1)}><SkipForward size={14} /></button>
                         <button type="button" className="szx-widget-btn" title="喜欢" onClick={() => toggleLike(currentTrack.id)} style={{ color: isLiked ? "var(--accent)" : undefined }}><Heart size={14} fill={isLiked ? "currentColor" : "none"} /></button>
-                        <button type="button" className="szx-widget-btn" title="打开 SZXmusic 主界面" onClick={openMainWindow}><Home size={14} /></button>
+                        <button type="button" className="szx-widget-btn" title="打开主界面" onClick={openMainWindow}><Home size={14} /></button>
                       </div>
                     </>
                   )}

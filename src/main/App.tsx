@@ -31,15 +31,16 @@ function ToggleRow({ label, sub, checked, onToggle }: { label: string; sub: stri
 
 function SettingsDrawer({ liquid, onClose }: { liquid: LiquidThemeContextValue; onClose: () => void }) {
   const {
-    widgetSize, widgetAnchor, alwaysOnTop, clickThrough, autostart, registryStatus, registryBusy,
+    widgetSize, widgetAnchor, alwaysOnTop, clickThrough, autostart, autoResumeOnStartup, registryStatus, registryBusy,
     crateGlassBlur, preferredQuality, setWidgetSize, setWidgetAnchor, setAlwaysOnTop, setClickThrough,
-    setAutostart, registerWindowsApp, unregisterWindowsApp, setCrateGlassBlur, setPreferredQuality, playRealBiliStream,
+    setAutostart, setAutoResumeOnStartup, registerWindowsApp, unregisterWindowsApp, setCrateGlassBlur, setPreferredQuality, playRealBiliStream,
   } = usePlayerStore(useShallow((s) => ({
     widgetSize: s.widgetSize, widgetAnchor: s.widgetAnchor, alwaysOnTop: s.alwaysOnTop,
-    clickThrough: s.clickThrough, autostart: s.autostart, registryStatus: s.registryStatus,
-    registryBusy: s.registryBusy, crateGlassBlur: s.crateGlassBlur, preferredQuality: s.preferredQuality,
-    setWidgetSize: s.setWidgetSize, setWidgetAnchor: s.setWidgetAnchor, setAlwaysOnTop: s.setAlwaysOnTop,
-    setClickThrough: s.setClickThrough, setAutostart: s.setAutostart, registerWindowsApp: s.registerWindowsApp,
+    clickThrough: s.clickThrough, autostart: s.autostart, autoResumeOnStartup: s.autoResumeOnStartup,
+    registryStatus: s.registryStatus, registryBusy: s.registryBusy, crateGlassBlur: s.crateGlassBlur,
+    preferredQuality: s.preferredQuality, setWidgetSize: s.setWidgetSize, setWidgetAnchor: s.setWidgetAnchor,
+    setAlwaysOnTop: s.setAlwaysOnTop, setClickThrough: s.setClickThrough, setAutostart: s.setAutostart,
+    setAutoResumeOnStartup: s.setAutoResumeOnStartup, registerWindowsApp: s.registerWindowsApp,
     unregisterWindowsApp: s.unregisterWindowsApp, setCrateGlassBlur: s.setCrateGlassBlur,
     setPreferredQuality: s.setPreferredQuality, playRealBiliStream: s.playRealBiliStream,
   })));
@@ -68,13 +69,14 @@ function SettingsDrawer({ liquid, onClose }: { liquid: LiquidThemeContextValue; 
                 <button key={a} type="button" className={`szx-btn szx-btn-sm ${widgetAnchor === a ? "szx-btn-accent" : ""}`} onClick={() => setWidgetAnchor(a)}>{lbl}</button>
               ))}
             </div>
-            <ToggleRow label="置顶悬浮（关闭则嵌入壁纸层）" sub="全屏游戏/视频时自动隐身" checked={alwaysOnTop} onToggle={() => setAlwaysOnTop(!alwaysOnTop)} />
+            <ToggleRow label="置顶悬浮（关闭则贴合壁纸）" sub="全屏游戏或看视频时自动隐藏" checked={alwaysOnTop} onToggle={() => setAlwaysOnTop(!alwaysOnTop)} />
             <ToggleRow label="鼠标穿透" sub="按住 Alt 键可临时恢复点击" checked={clickThrough} onToggle={() => setClickThrough(!clickThrough)} />
-            <ToggleRow label="开机静默自启挂件" sub="写入 HKCU Run（--widget-only）" checked={autostart} onToggle={() => void setAutostart(!autostart)} />
+            <ToggleRow label="开机自动启动挂件" sub="开机后自动在桌面显示小挂件" checked={autostart} onToggle={() => void setAutostart(!autostart)} />
           </div>
 
           <div className="szx-card">
-            <strong style={{ fontSize: 12.5 }}>视觉与默认音质</strong>
+            <strong style={{ fontSize: 12.5 }}>播放与音质</strong>
+            <ToggleRow label="启动时自动续播" sub="重新打开软件时，接着上次听的位置继续播放" checked={autoResumeOnStartup} onToggle={() => setAutoResumeOnStartup(!autoResumeOnStartup)} />
             <div className="szx-between">
               <span className="szx-muted">唱片箱前玻璃磨砂</span>
               <span className="szx-mono" style={{ fontSize: 11 }}>{crateGlassBlur}px</span>
@@ -82,7 +84,7 @@ function SettingsDrawer({ liquid, onClose }: { liquid: LiquidThemeContextValue; 
             <input type="range" min={0} max={24} value={crateGlassBlur} readOnly={liquid.isRevealLayer} tabIndex={liquid.isRevealLayer ? -1 : undefined}
               onChange={(e) => !liquid.isRevealLayer && setCrateGlassBlur(Number(e.target.value))} style={{ accentColor: "var(--accent)" }} />
             <div className="szx-between">
-              <span className="szx-muted">默认拉流音质</span>
+              <span className="szx-muted">默认音质</span>
               <select className="szx-select szx-mono" style={{ width: 150 }} value={preferredQuality} disabled={liquid.isRevealLayer}
                 onChange={(e) => setPreferredQuality(Number(e.target.value))}>
                 <option value={0}>自动（优先 192K）</option>
@@ -95,8 +97,8 @@ function SettingsDrawer({ liquid, onClose }: { liquid: LiquidThemeContextValue; 
           </div>
 
           <div className="szx-card">
-            <strong style={{ fontSize: 12.5 }}>液体主题水声</strong>
-            <ToggleRow label="切换主题合成水声" sub="本地 Web Audio 合成，零外链资源" checked={liquid.soundEnabled} onToggle={() => liquid.setSoundEnabled(!liquid.soundEnabled)} />
+            <strong style={{ fontSize: 12.5 }}>主题水声</strong>
+            <ToggleRow label="切换主题水声" sub="切换深浅主题时播放轻柔水声" checked={liquid.soundEnabled} onToggle={() => liquid.setSoundEnabled(!liquid.soundEnabled)} />
             <div className="szx-row">
               <Volume2 size={13} color="var(--ink-dim)" />
               <input type="range" min={0} max={1} step={0.05} value={liquid.soundVolume}
@@ -106,30 +108,30 @@ function SettingsDrawer({ liquid, onClose }: { liquid: LiquidThemeContextValue; 
               <button type="button" className="szx-btn szx-btn-sm" onClick={() => liquid.previewSound("to-dark")}>暗声</button>
               <button type="button" className="szx-btn szx-btn-sm" onClick={() => liquid.previewSound("to-light")}>亮声</button>
             </div>
-            {!inTauri && <a href="/demo.html" className="szx-btn szx-btn-sm" style={{ textDecoration: "none" }}>打开 Liquid Theme 独立展示页</a>}
+            {!inTauri && <a href="/demo.html" className="szx-btn szx-btn-sm" style={{ textDecoration: "none" }}>打开主题展示页</a>}
           </div>
 
           {inTauri && (
             <div className="szx-card">
-              <strong style={{ fontSize: 12.5 }}>Windows 用户级注册表集成 (HKCU)</strong>
+              <strong style={{ fontSize: 12.5 }}>系统关联与快捷启动</strong>
               <div className="szx-muted szx-mono">
-                App: {registryStatus?.appRegistered ? "✓" : "×"} · szxmusic:// {registryStatus?.protocolRegistered ? "✓" : "×"} · AppPaths: {registryStatus?.appPathsRegistered ? "✓" : "×"}
+                应用关联 {registryStatus?.appRegistered ? "✓" : "×"} · 链接唤起 {registryStatus?.protocolRegistered ? "✓" : "×"} · 快捷路径 {registryStatus?.appPathsRegistered ? "✓" : "×"}
               </div>
               <div className="szx-row">
-                <button type="button" className="szx-btn szx-btn-sm szx-btn-accent" disabled={registryBusy} onClick={() => void registerWindowsApp()}>注册集成</button>
+                <button type="button" className="szx-btn szx-btn-sm szx-btn-accent" disabled={registryBusy} onClick={() => void registerWindowsApp()}>开启关联</button>
                 <button type="button" className="szx-btn szx-btn-sm szx-btn-warn" disabled={registryBusy} onClick={() => void unregisterWindowsApp()}>清理卸载</button>
               </div>
             </div>
           )}
 
           <div className="szx-card">
-            <strong style={{ fontSize: 12.5 }}>实流探针与快捷键</strong>
+            <strong style={{ fontSize: 12.5 }}>链接点播与快捷键</strong>
             <div className="szx-row">
               <input className="szx-input szx-mono" value={probeBvid} readOnly={liquid.isRevealLayer} onChange={(e) => setProbeBvid(e.target.value)} />
-              <button type="button" className="szx-btn szx-btn-sm szx-btn-accent" onClick={() => void playRealBiliStream(probeBvid.trim(), undefined, undefined, undefined, false)}>拉流播放</button>
+              <button type="button" className="szx-btn szx-btn-sm szx-btn-accent" onClick={() => void playRealBiliStream(probeBvid.trim(), undefined, undefined, undefined, false)}>播放</button>
             </div>
             <div className="szx-muted szx-mono" style={{ lineHeight: 1.55 }}>
-              Space 播/停 · ←/→ 快退进5s · Ctrl+←/→ 切歌 · ↑/↓ 音量 · M 静音 · L 红心 · Esc 关闭
+              Space 播/停 · ←/→ 快退进5s · Ctrl+←/→ 切歌 · ↑/↓ 音量 · S 随机/循环 · M 静音 · L 红心 · Esc 关闭
             </div>
           </div>
         </div>
@@ -143,7 +145,7 @@ export function App() {
   const {
     theme, crates, activeCrateId, currentTrack, isPlaying, likedIds, pendingItems,
     searchQuery, biliUser, syncing, liveStreamActive,
-    setTheme, setSearchQuery, selectCrate, playTrack, togglePlay, toggleLike,
+    setTheme, setSearchQuery, selectAndResumeCrate, shufflePlayCrate, playTrack, togglePlay, toggleLike,
     createCrate, renameCrate, deleteCrate, addTrackToCrate, removeTrackFromCrate,
     transferTracksBetweenCrates, createCrateAndTransfer, syncFavoritesNow,
     searchBiliOnline, playOnlineBili, fetchRelatedCrate,
@@ -151,9 +153,10 @@ export function App() {
     theme: s.theme, crates: s.crates, activeCrateId: s.activeCrateId, currentTrack: s.currentTrack,
     isPlaying: s.isPlaying, likedIds: s.likedIds, pendingItems: s.pendingItems, searchQuery: s.searchQuery,
     biliUser: s.biliUser, syncing: s.syncing, liveStreamActive: s.liveStreamActive,
-    setTheme: s.setTheme, setSearchQuery: s.setSearchQuery, selectCrate: s.selectCrate, playTrack: s.playTrack,
-    togglePlay: s.togglePlay, toggleLike: s.toggleLike, createCrate: s.createCrate, renameCrate: s.renameCrate,
-    deleteCrate: s.deleteCrate, addTrackToCrate: s.addTrackToCrate, removeTrackFromCrate: s.removeTrackFromCrate,
+    setTheme: s.setTheme, setSearchQuery: s.setSearchQuery, selectAndResumeCrate: s.selectAndResumeCrate,
+    shufflePlayCrate: s.shufflePlayCrate, playTrack: s.playTrack, togglePlay: s.togglePlay, toggleLike: s.toggleLike,
+    createCrate: s.createCrate, renameCrate: s.renameCrate, deleteCrate: s.deleteCrate,
+    addTrackToCrate: s.addTrackToCrate, removeTrackFromCrate: s.removeTrackFromCrate,
     transferTracksBetweenCrates: s.transferTracksBetweenCrates, createCrateAndTransfer: s.createCrateAndTransfer,
     syncFavoritesNow: s.syncFavoritesNow, searchBiliOnline: s.searchBiliOnline, playOnlineBili: s.playOnlineBili,
     fetchRelatedCrate: s.fetchRelatedCrate,
@@ -190,15 +193,24 @@ export function App() {
     const unsubBrowser = subscribeBrowserSync();
     if (inTauri) void getCurrentWindow().isMaximized().then(setIsMaximized).catch(() => {});
 
+    const flush = () => usePlayerStore.getState().flushPlaybackMemory();
+    window.addEventListener("pagehide", flush);
+    window.addEventListener("beforeunload", flush);
+
     const unsubTauri = subscribeTauriEvents([
       ["szx://window-maximized", (m: boolean) => setIsMaximized(Boolean(m))],
       ["szx://state-sync", (p: Partial<SyncStatePayload>) => usePlayerStore.getState().applyRemoteSync(p)],
       ["player://telemetry", (t: any) => usePlayerStore.getState().applyLiveTelemetry(t)],
       ["import://progress", (ev: SyncProgressEvent) => usePlayerStore.getState().setSyncProgress(ev)],
       ["szx://library-synced", (res: SyncResult) => { if (res?.snapshot) usePlayerStore.getState().applyLibrarySnapshot(res.snapshot); }],
-      ["player://track-ended", () => usePlayerStore.getState().stepTrack(1)],
+      ["player://track-ended", () => usePlayerStore.getState().stepTrack(1, { autoAdvance: true })],
     ]);
-    return () => { unsubBrowser(); unsubTauri(); };
+    return () => {
+      window.removeEventListener("pagehide", flush);
+      window.removeEventListener("beforeunload", flush);
+      unsubBrowser();
+      unsubTauri();
+    };
   }, [inTauri]);
 
   const filteredCrates = useMemo(() => {
@@ -214,9 +226,12 @@ export function App() {
   const activeCrate = useMemo(() => crates.find((c) => c.id === activeCrateId) ?? crates[0], [crates, activeCrateId]);
 
   const handleSelectAndPlayCrate = useCallback((crate: typeof crates[number]) => {
-    selectCrate(crate.id);
-    if (crate.tracks[0]) playTrack(crate.tracks[0], crate.id);
-  }, [playTrack, selectCrate]);
+    selectAndResumeCrate(crate.id);
+  }, [selectAndResumeCrate]);
+
+  const handleShufflePlayCrate = useCallback((crate: typeof crates[number]) => {
+    shufflePlayCrate(crate.id);
+  }, [shufflePlayCrate]);
 
   const handleOpenDetail = useCallback((m: DetailViewMode = "subtitle") => {
     setDetailMode(m);
@@ -251,7 +266,7 @@ export function App() {
                 <div className="szx-search-pill szx-no-drag">
                   <Search size={14} />
                   <input
-                    value={searchQuery} placeholder="筛选黑胶 / 输入歌名或 BV 号按回车搜 B 站"
+                    value={searchQuery} placeholder="筛选黑胶 / 搜歌名或粘贴 BV 号"
                     readOnly={liquid.isRevealLayer} tabIndex={liquid.isRevealLayer ? -1 : undefined}
                     onChange={(e) => !liquid.isRevealLayer && setSearchQuery(e.target.value)}
                     onKeyDown={(e) => e.key === "Enter" && triggerBiliSearch()}
@@ -284,7 +299,7 @@ export function App() {
                         onClick={() => void invokeCore<boolean>("win_toggle_maximize_main").then((m) => typeof m === "boolean" && setIsMaximized(m))} title="最大化/还原">
                         {isMaximized ? <Minimize2 size={12} /> : <Maximize2 size={12} />}
                       </button>
-                      <button type="button" className="szx-icon-btn" style={{ width: 28, padding: 0 }} onClick={() => void getCurrentWindow().hide()} title="最小化到托盘"><X size={13} /></button>
+                      <button type="button" className="szx-icon-btn" style={{ width: 28, padding: 0 }} onClick={() => { usePlayerStore.getState().flushPlaybackMemory(); void getCurrentWindow().hide(); }} title="最小化到托盘（双击托盘图标可重新打开）"><X size={13} /></button>
                     </>
                   )}
                 </div>
@@ -298,6 +313,7 @@ export function App() {
                   <VinylCrate
                     crates={filteredCrates} activeCrateId={activeCrate.id} isPlaying={isPlaying}
                     onSelectCrate={handleSelectAndPlayCrate}
+                    onShuffleCrate={handleShufflePlayCrate}
                     onCreateCrate={() => setModal({ kind: "create" })}
                     onRenameCrate={(c) => setModal({ kind: "rename", crate: c })}
                     onDeleteCrate={(c) => void deleteCrate(c.id)}
@@ -330,6 +346,7 @@ export function App() {
                   <ContextMenuOverlay
                     menu={contextMenu} crates={crates} isPlaying={isPlaying} likedIds={likedIds}
                     onClose={() => setContextMenu(null)} onSelectAndPlayCrate={handleSelectAndPlayCrate}
+                    onShufflePlayCrate={handleShufflePlayCrate}
                     onPlayTrack={playTrack} onTogglePlay={togglePlay} onToggleLike={toggleLike}
                     onOpenDetail={handleOpenDetail} onOpenModal={setModal}
                     onDeleteCrate={(c) => void deleteCrate(c.id)}

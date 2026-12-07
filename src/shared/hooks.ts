@@ -24,6 +24,7 @@ export function usePlaybackShortcuts(opts?: { ignoreInputs?: boolean; onEscape?:
       else if (e.key === "ArrowDown") { e.preventDefault(); s.setVolume(s.volume - 5); }
       else if (e.key === "m" || e.key === "M") { e.preventDefault(); s.toggleMute(); }
       else if (e.key === "l" || e.key === "L") { e.preventDefault(); s.toggleLike(); }
+      else if (e.key === "s" || e.key === "S") { e.preventDefault(); s.cycleMode(); }
       else if (e.key === "Escape") { opts?.onEscape?.(); }
     };
     window.addEventListener("keydown", onKey);

@@ -1,7 +1,7 @@
 use std::time::{Duration, SystemTime};
 use player::{
-    analyze_audio_features, analyze_audio_features_i16, compute_spectrum_28, prune_disk_cache,
-    resample_stereo_i16, AudioEngine,
+    analyze_audio_features, analyze_audio_features_i16, clamp_start_frame, compute_spectrum_28,
+    prune_disk_cache, resample_stereo_i16, AudioEngine,
 };
 use proptest::prelude::*;
 
@@ -83,6 +83,29 @@ proptest! {
         prop_assert_eq!(out.len() % 2, 0);
         if src_sr > 0 && src_sr == dst_sr && pcm.len() >= 2 {
             prop_assert_eq!(out.as_slice(), &pcm[..(pcm.len() & !1)]);
+        }
+    }
+
+    /// Resume start_frame clamping: never overflows total_frames, resets near EOF or on NaN/negative inputs.
+    #[test]
+    fn prop_clamp_start_frame_bounds(
+        sec in prop_oneof![Just(None), Just(Some(f64::NAN)), Just(Some(f64::INFINITY)), Just(Some(-10.0)), (0.0f64..600.0).prop_map(Some)],
+        sr in prop_oneof![Just(0u32), Just(44100u32), Just(48000u32)],
+        dur_sec in 0u64..=400,
+    ) {
+        let total = dur_sec.saturating_mul(sr as u64);
+        let f = clamp_start_frame(sec, sr, total);
+        prop_assert!(f <= total);
+        if sr == 0 || dur_sec <= 3 {
+            prop_assert_eq!(f, 0);
+        } else if let Some(s) = sec {
+            if !s.is_finite() || s <= 0.0 || s >= (dur_sec as f64) - 2.0 {
+                prop_assert_eq!(f, 0);
+            } else {
+                prop_assert!(f <= total.saturating_sub(sr as u64));
+            }
+        } else {
+            prop_assert_eq!(f, 0);
         }
     }
 }
